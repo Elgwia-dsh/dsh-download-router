@@ -46,8 +46,9 @@ const CLI = resolveCli();
 function normalizeConfig(raw) {
     const c = raw ?? {};
     const dataDir = c.dataDir || join(process.env.DSH_HOME || process.cwd(), 'data', 'dsh-download-router');
+    // 空字符串不能传给 CLI：merge 时会把默认值覆盖成空串。
     return {
-        destDir: c.destDir || '',
+        destDir: c.destDir || undefined,
         dataDir,
         mirrors: c.mirrors !== false,
         timeoutMs: Number(c.timeoutMs ?? 600000),
