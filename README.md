@@ -2,7 +2,7 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-DeepSeek Harness adapter: exposes the multi-route download scheduler from [download-router](../download-router) as three tools.
+DeepSeek Harness adapter: exposes the multi-route download scheduler from [download-router](https://github.com/Elgwia-dsh/download-router) as three tools.
 
 The engine is not here — this package only registers tools, translates arguments, spawns the CLI and reads its result back. That keeps it thin, so upgrading DSH never means re-implementing the scheduler.
 
@@ -21,7 +21,7 @@ This package depends on `download-router`. Two options:
 **A. npm (once published)**
 
 ```bash
-npm i -g @elgwia-dsh/dsh-download-router
+npm i -g dsh-download-router
 ```
 
 **B. Side-by-side clone**

@@ -1,6 +1,6 @@
 # dsh-download-router
 
-DeepSeek Harness 适配层：把 [download-router](../download-router) 的多路径下载调度暴露成三个工具。
+DeepSeek Harness 适配层：把 [download-router](https://github.com/Elgwia-dsh/download-router) 的多路径下载调度暴露成三个工具。
 
 内核不在这里——本包只做三件事：注册工具、翻译参数、spawn CLI 并把结果读回来。所以它很薄，换 DSH 版本也不用重写调度逻辑。
 
@@ -19,7 +19,7 @@ DeepSeek Harness 适配层：把 [download-router](../download-router) 的多路
 **A. npm 安装（发布到 npm 后）**
 
 ```bash
-npm i -g @elgwia-dsh/dsh-download-router   # 或本地 link
+npm i -g dsh-download-router   # 或本地 link
 ```
 
 **B. 并列 clone**
