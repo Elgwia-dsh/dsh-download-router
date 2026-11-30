@@ -1,0 +1,25 @@
+# dsh-download-router bundle patch
+#
+# 只有一个条目。所有字段都有通用默认值；这里写的是「显式覆盖」，
+# 换台机器部署时删掉不存在的项即可（缺省会自动探测）。
+- insert:
+    - id: download-router
+      name: 'dsh-download-router'
+      config:
+        # 落地目录。不填则用系统「下载」目录。
+        destDir: ''
+        # 代理：autoStart 只有在 exe 与订阅都能定位时才会真的拉起。
+        proxy:
+          url: 'http://127.0.0.1:7890'
+          autoStart: true
+          exe: ''
+          configDir: ''
+          profile: ''
+        # 探测并发（所有路径一起匹配，但不同时压满带宽）
+        probeConcurrency: 4
+        # 判定线
+        failRatio: 0.8
+        floorRatio: 0.5
+        baselineTtlHours: 24
+        # 镜像变体（GitHub 加速 / HF 镜像 / npm 镜像）
+        mirrors: true

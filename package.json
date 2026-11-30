@@ -1,0 +1,57 @@
+{
+  "name": "dsh-download-router",
+  "version": "1.0.0",
+  "type": "module",
+  "description": "DSH 适配：把 download-router 的多路径下载调度暴露成 download / download_status / download_baseline 三个工具。内核在 download-router 包里，本包只做参数翻译与结果回传。",
+  "keywords": [
+    "deepseek",
+    "harness",
+    "dsh",
+    "dsh-plugin",
+    "download",
+    "router"
+  ],
+  "license": "MIT",
+  "author": "Elgwia-dsh",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Elgwia-dsh/dsh-download-router.git"
+  },
+  "bugs": {
+    "url": "https://github.com/Elgwia-dsh/dsh-download-router/issues"
+  },
+  "homepage": "https://github.com/Elgwia-dsh/dsh-download-router#readme",
+  "main": "dsh/index.js",
+  "exports": {
+    ".": "./dsh/index.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dsh",
+    "cordis.patch.yml",
+    "README.md",
+    "README.zh-CN.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "peerDependencies": {
+    "download-router": "^1.0.0"
+  },
+  "peerDependenciesMeta": {
+    "download-router": {
+      "optional": true
+    }
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dsh": {
+    "manifestVersion": 1,
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "scripts": {
+    "test": "node test.mjs"
+  }
+}
