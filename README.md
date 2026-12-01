@@ -14,6 +14,16 @@ The engine is not here — this package only registers tools, translates argumen
 | `download_status` | Current mode, proxy, backend availability, baselines, route table |
 | `download_baseline` | Re-measure baselines (after switching networks or toggling the proxy) |
 
+## Install from the plugin market
+
+In DSH → Settings → Plugin market → add this index:
+
+```
+https://raw.githubusercontent.com/Elgwia-dsh/dsh-download-router/main/market/index.json
+```
+
+Then install `dsh-download-router` from the Discover tab. The package manager pulls its dependency `download-router` from GitHub automatically.
+
 ## Install
 
 This package depends on `download-router`. Two options:

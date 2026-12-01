@@ -34,13 +34,8 @@
     "CHANGELOG.md",
     "LICENSE"
   ],
-  "peerDependencies": {
-    "download-router": "^1.0.0"
-  },
-  "peerDependenciesMeta": {
-    "download-router": {
-      "optional": true
-    }
+  "dependencies": {
+    "download-router": "github:Elgwia-dsh/download-router"
   },
   "engines": {
     "node": ">=18"

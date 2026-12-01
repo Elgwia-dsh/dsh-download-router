@@ -12,6 +12,16 @@ DeepSeek Harness 适配层：把 [download-router](https://github.com/Elgwia-dsh
 | `download_status` | 当前模式、代理、各后端可用性、基准、路径表 |
 | `download_baseline` | 重测基准（换网/开关代理后跑一次） |
 
+## 从插件市场安装
+
+在 DSH → 设置 → 插件市场 → 添加索引：
+
+```
+https://raw.githubusercontent.com/Elgwia-dsh/dsh-download-router/main/market/index.json
+```
+
+然后在 Discover 里安装 `dsh-download-router`。包管理器会自动从 GitHub 拉取它依赖的 `download-router`。
+
 ## 安装
 
 本包依赖 `download-router`，二选一：

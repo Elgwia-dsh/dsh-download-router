@@ -1,0 +1,67 @@
+{
+  "format": 1,
+  "title": {
+    "en": "Elgwia-dsh plugin index",
+    "zh": "Elgwia-dsh 插件源"
+  },
+  "description": {
+    "en": "Self-hosted index for Elgwia-dsh's DSH plugins.",
+    "zh": "Elgwia-dsh 的 DSH 插件自托管索引。"
+  },
+  "metadata": {
+    "categories": {
+      "network": {
+        "title": {
+          "en": "Network & Downloads",
+          "zh": "网络与下载"
+        }
+      }
+    },
+    "labels": {},
+    "sortKeys": {}
+  },
+  "plugins": [
+    {
+      "name": "dsh-download-router",
+      "title": {
+        "en": "dsh-download-router",
+        "zh": "download-router 下载调度器"
+      },
+      "description": {
+        "en": "Multi-route download scheduler for agents: seven transport stacks (node/python/curl/wget/aria2c/PowerShell/BITS), yt-dlp and git special paths, mirror variants. Measures a baseline at setup, matches all candidates in parallel, downloads through the fastest route only, degrades when a route is 20% below its peak, and falls back to manual when nothing qualifies. Runs as a standalone CLI, so routing costs no model tokens.",
+        "zh": "给 agent 用的多路径下载调度器：七套传输栈（node/python/curl/wget/aria2c/PowerShell/BITS）、yt-dlp 与 git 两条特殊路径、镜像变体。部署时测基准，任务时所有候选一起匹配、只走最快的一条；低于峰值 20% 的路径本轮直接 pass；全不达标则回落人工。调度在独立 CLI 里跑，不消耗模型 token。"
+      },
+      "author": "Elgwia-dsh",
+      "homepage": "https://github.com/Elgwia-dsh/dsh-download-router",
+      "repository": {
+        "url": "https://github.com/Elgwia-dsh/dsh-download-router"
+      },
+      "metadata": {
+        "category": "network",
+        "keywords": [
+          "download",
+          "downloader",
+          "scheduler",
+          "dsh-plugin",
+          "network"
+        ],
+        "labels": [],
+        "sortKeys": {}
+      },
+      "versions": [
+        {
+          "version": "1.0.0",
+          "publishTimestamp": 1796130372,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/Elgwia-dsh/dsh-download-router",
+            "commit": "f7c6bc5"
+          },
+          "engines": {
+            "dsh": ">=0.2.1-rc.5 <0.3.0-0"
+          }
+        }
+      ]
+    }
+  ]
+}
