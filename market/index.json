@@ -25,11 +25,11 @@
       "name": "dsh-download-router",
       "title": {
         "en": "dsh-download-router",
-        "zh": "download-router 下载调度器"
+        "zh": "DSH 下载调度器"
       },
       "description": {
-        "en": "Multi-route download scheduler for agents: seven transport stacks (node/python/curl/wget/aria2c/PowerShell/BITS), yt-dlp and git special paths, mirror variants. Measures a baseline at setup, matches all candidates in parallel, downloads through the fastest route only, degrades when a route is 20% below its peak, and falls back to manual when nothing qualifies. Runs as a standalone CLI, so routing costs no model tokens.",
-        "zh": "给 agent 用的多路径下载调度器：七套传输栈（node/python/curl/wget/aria2c/PowerShell/BITS）、yt-dlp 与 git 两条特殊路径、镜像变体。部署时测基准，任务时所有候选一起匹配、只走最快的一条；低于峰值 20% 的路径本轮直接 pass；全不达标则回落人工。调度在独立 CLI 里跑，不消耗模型 token。"
+        "en": "DeepSeek Harness adapter for download-router (the DSH plugin, not the generic CLI): registers download / download_status / download_baseline tools. Seven transport stacks (node/python/curl/wget/aria2c/PowerShell/BITS), yt-dlp and git special paths, mirror variants. Measures a baseline at setup, matches all candidates in parallel, downloads through the fastest route only, degrades when a route is 20% below its peak, falls back to manual when nothing qualifies. Routing runs in a standalone CLI, so it costs no model tokens.",
+        "zh": "DeepSeek Harness 插件（本包是 DSH 适配层，负责内核的通用 CLI 另在 download-router 仓库并会随本包装好）：注册 download / download_status / download_baseline 三个工具。七套传输栈（node/python/curl/wget/aria2c/PowerShell/BITS）、yt-dlp 与 git 两条特殊路径、镜像变体。部署时测基准，任务时所有候选一起匹配、只走最快的一条；低于峰值 20% 的路径本轮直接 pass；全不达标则回落人工。调度在独立 CLI 里跑，不消耗模型 token。"
       },
       "author": "Elgwia-dsh",
       "homepage": "https://github.com/Elgwia-dsh/dsh-download-router",
