@@ -55,7 +55,7 @@
           "source": {
             "type": "git",
             "url": "https://github.com/Elgwia-dsh/dsh-download-router",
-            "commit": "f7c6bc5"
+            "commit": "156d48c420ec562bb07ceb04dba32c9e31df9e65"
           },
           "engines": {
             "dsh": ">=0.2.1-rc.5 <0.3.0-0"
