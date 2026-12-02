@@ -2,93 +2,89 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
-DeepSeek Harness adapter for [download-router](https://github.com/Elgwia-dsh/download-router). It registers three tools and hands every decision to the standalone CLI, so routing never costs model tokens.
+A small DeepSeek Harness plugin that plugs in [download-router](https://github.com/Elgwia-dsh/download-router).
 
-This repository is the **DSH plugin**. The scheduler itself lives in the `download-router` package.
+It does not download anything itself. It gives the AI three extra tools and hands the work to that scheduler — the route picking, speed tests and retries all run there, so they cost no model reasoning and no tokens.
 
-## What it adds
+This repository is the **DSH plugin**. The downloader itself lives in the `download-router` repository.
 
-| Tool | Parameters | What it does |
+## The three tools
+
+| Tool | How to call it | What it does |
 | --- | --- | --- |
-| `download` | `url`, `dest?`, `sha256?`, `timeoutMs?`, `mode?`, `special?`, `refreshBaseline?` | Downloads one URL through the best available route |
-| `download_status` | — | Current mode, proxy, backend availability, baselines, route table |
-| `download_baseline` | `mode?` | Re-measures all routes for the current environment |
+| `download` | give a link; optionally a path, checksum, timeout, mode | picks the best route and downloads the file |
+| `download_status` | no arguments | shows the current mode, whether the proxy is up, which routes exist, and the last measured speeds |
+| `download_baseline` | optionally a mode | measures every route again |
 
-`special` accepts `ytdlp` (video sites) or `git` (repositories). `mode` accepts `auto` (default), `sandbox`, or `full`.
+`download` also takes `special`: `ytdlp` for video pages, `git` for repositories.
 
 ## How it works
 
 ```
-agent tool call
-      │
-      ▼
-┌───────────────────────────────┐
-│ dsh/index.js                  │
-│  · normalise config           │
-│  · write temp config JSON     │
-│  · spawn CLi                  │
-│  · read result file           │
-└───────────────┬───────────────┘
-                ▼
-┌───────────────────────────────┐
-│ download-router/bin/dl.js     │
-│  detect → baseline → probe    │
-│  → pick → download → degrade  │
-└───────────────┬───────────────┘
-                ▼
-        { ok, path, route, kbps, attempts, … }
+AI calls a tool
+   ↓
+plugin (dsh/index.js)
+   · tidies up the config
+   · writes it to a temporary JSON
+   · starts the scheduler CLI
+   · reads the result back
+   ↓
+scheduler (download-router/bin/dl.js)
+   detect → measure → pick → download → degrade → fall back
+   ↓
+returns: did it work, where it went, which route, how fast
 ```
 
-Three deliberate choices:
+Three things are on purpose:
 
-**The adapter stays thin.** It does not import the scheduler's internals. It resolves the CLI, passes arguments, and reads back a JSON result. Upgrading the core never means touching plugin code.
+**The plugin stays thin.** It never touches the scheduler's internals — it finds it, passes arguments, reads a result. Upgrading the downloader never means editing plugin code.
 
-**Results travel through files, not pipes.** Under a low-privilege sandbox, `spawn(stdio: 'pipe')` fails with `EPERM` on Windows. The adapter writes the request config to a temp file, spawns the CLI with all stdio set to `ignore`, and reads the result JSON from another file. Same mechanism keeps the plugin's event loop free during long downloads.
+**Results travel in files, not pipes.** In a restricted sandbox, Windows refuses to create pipes (`EPERM`). So the plugin writes the request to a temp file, throws away all command-line output, and reads the answer from another file. Bonus: a long download never blocks the rest of the plugin.
 
-**Config is translated, not copied.** The profile patch supplies `destDir`, `dataDir`, `proxy.*`. The adapter writes exactly those values into a per-call JSON and passes it with `--config`, so the core package's own config file is never modified.
+**Config is translated, not copied.** Whatever you set in the profile — download folder, data folder, proxy — is written into a one-off JSON and passed to the scheduler. The downloader's own config file is never modified.
 
-## CLI resolution
+## How it finds the downloader
 
-The scheduler is looked up in this order, first hit wins:
+In this order, first hit wins:
 
-1. `DL_ROUTER_CLI` environment variable (absolute path to `bin/dl.js`)
-2. `node_modules/download-router` (normal package install)
-3. sibling directory `../download-router` (side-by-side clone)
+1. the `DL_ROUTER_CLI` environment variable (pointing at `bin/dl.js`)
+2. `node_modules/download-router` (a normal install)
+3. a sibling `../download-router` folder (two repos side by side)
 
-That last one is why a development setup with two adjacent checkouts works without publishing.
+The third one is for development: put both folders next to each other and it runs, no publishing needed.
 
 ## Install
 
 **From the plugin market**
 
-Add this index in DSH → Settings → Plugin market → Add index:
+In DSH: Settings → Plugin market → Add index, and enter:
 
 ```
 https://raw.githubusercontent.com/Elgwia-dsh/dsh-download-router/main/market/index.json
 ```
 
-Then install `dsh-download-router` from the Discover tab. The package manager pulls `download-router` from GitHub as a dependency.
+Then install `dsh-download-router` from Discover. The downloader comes with it as a dependency.
 
 **Side-by-side clone**
 
 ```
 plugins/
-  download-router/        # core
-  dsh-download-router/    # this package
+  download-router/        # the downloader
+  dsh-download-router/    # this plugin
 ```
 
-Then add the package to your profile and run `pnpm install`:
+Add it to your profile and run `pnpm install`:
 
 ```json
 "dependencies": { "dsh-download-router": "link:/path/to/dsh-download-router" },
 "dsh": { "profile": { "bundles": ["...", "dsh-download-router"] } }
 ```
 
-The first load needs a host restart, or disable → enable the entry in the plugin panel.
+The first install needs one host restart, or turn the entry off and on in the plugin panel.
 
 ## Configuration
 
-The bundled `cordis.patch.yml` contains generic defaults only. Machine-specific paths belong in the **profile patch**:
+The plugin ships with generic defaults only. Anything specific to this machine goes in the **profile patch**:
 
 ```yaml
 - id: download-router
@@ -104,20 +100,20 @@ The bundled `cordis.patch.yml` contains generic defaults only. Machine-specific 
       profile: '~/.config/clash/profiles/xxx.yml'
 ```
 
-Empty values are dropped rather than forwarded: a blank `destDir` would otherwise override the core's default with an empty string.
+Empty values are dropped, not forwarded: an empty `destDir` would overwrite the downloader's own default with nothing.
 
 ## Requirements
 
-- Node >= 18
-- The `download-router` package (dependency, or a sibling checkout)
-- At least one working backend — the built-in `node` https stack is enough
-- `python` / `curl` / `wget` / `aria2c` / `yt-dlp` / `git` are all optional
+- Node 18 or newer
+- the `download-router` package (installed as a dependency, or sitting next to this one)
+- at least one working route — the built-in node one is enough
+- python, curl, wget, aria2c, yt-dlp and git are all optional
 
-## Known limits
+## What it cannot do
 
-- Under a reduced-privilege sandbox, curl / IWR / BITS stay unavailable (the system TLS stack cannot acquire credentials).
-- Multi-connection sharding is off by default.
-- The tool result path goes through temporary files, so the data directory must be writable — the core falls back to the system temp directory when it is not.
+- In a sandbox, curl, PowerShell and BITS do not work (the system TLS stack cannot get credentials). That is a permission limit.
+- Multi-threaded sharding is off by default.
+- The result passes through temporary files, so the data folder must be writable; when it is not, the downloader falls back to the system temp folder.
 
 ## License
 

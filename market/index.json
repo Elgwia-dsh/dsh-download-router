@@ -28,8 +28,8 @@
         "zh": "DSH 下载调度器"
       },
       "description": {
-        "en": "DeepSeek Harness adapter for download-router (the DSH plugin, not the generic CLI): registers download / download_status / download_baseline tools. Seven transport stacks (node/python/curl/wget/aria2c/PowerShell/BITS), yt-dlp and git special paths, mirror variants. Measures a baseline at setup, matches all candidates in parallel, downloads through the fastest route only, degrades when a route is 20% below its peak, falls back to manual when nothing qualifies. Routing runs in a standalone CLI, so it costs no model tokens.",
-        "zh": "DeepSeek Harness 插件（本包是 DSH 适配层，负责内核的通用 CLI 另在 download-router 仓库并会随本包装好）：注册 download / download_status / download_baseline 三个工具。七套传输栈（node/python/curl/wget/aria2c/PowerShell/BITS）、yt-dlp 与 git 两条特殊路径、镜像变体。部署时测基准，任务时所有候选一起匹配、只走最快的一条；低于峰值 20% 的路径本轮直接 pass；全不达标则回落人工。调度在独立 CLI 里跑，不消耗模型 token。"
+        "en": "DeepSeek Harness plugin that adds three download tools: download, download_status and download_baseline. It picks the fastest working route among seven transports (node, python, curl, wget, aria2c, PowerShell, BITS) plus mirrors, skips a route for the current task when it runs 20% below its own measured baseline, and hands the link back to you when nothing works.",
+        "zh": "DeepSeek Harness 插件，多三个下载工具：download、download_status、download_baseline。在七种下载方式（node、python、curl、wget、aria2c、PowerShell、BITS）和镜像里挑最快又能用的那条；某条路比它自己上次测的慢 20%，这一轮直接跳过；全都不行就把链接和建议路径交回给你。"
       },
       "author": "Elgwia-dsh",
       "homepage": "https://github.com/Elgwia-dsh/dsh-download-router",

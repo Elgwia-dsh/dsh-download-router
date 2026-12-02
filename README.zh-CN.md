@@ -2,93 +2,89 @@
 
 [English](README.md) · **简体中文**
 
-[download-router](https://github.com/Elgwia-dsh/download-router) 的 DeepSeek Harness 适配层。它只做三件事：注册工具、翻译参数、把结果读回来——调度决策全部交给独立的 CLI，所以路由过程不消耗模型 token。
+把 [download-router](https://github.com/Elgwia-dsh/download-router) 接进 DeepSeek Harness 的一个小插件。
 
-这个仓库是 **DSH 插件**；调度器本身在 `download-router` 包里。
+它自己不会下载，只是给 AI 多开三个工具，然后把活交给那个调度器——真正的挑路、测速、重试都在调度器里跑，不占用 AI 的推理，也不烧 token。
 
-## 它提供什么
+这个仓库是 **DSH 插件**；下载器本身在 `download-router` 那个仓库。
 
-| 工具 | 参数 | 作用 |
+## 多出来的三个工具
+
+| 工具 | 怎么用 | 干什么 |
 | --- | --- | --- |
-| `download` | `url`、`dest?`、`sha256?`、`timeoutMs?`、`mode?`、`special?`、`refreshBaseline?` | 通过当前最优路径下载一个 URL |
-| `download_status` | — | 当前模式、代理、后端可用性、基准、路径表 |
-| `download_baseline` | `mode?` | 重测当前环境下所有路径的基准 |
+| `download` | 给个链接，可选存哪、校验值、超时、模式 | 挑一条最好的路把它下下来 |
+| `download_status` | 不用参数 | 看看当前是什么模式、代理通不通、哪几条路能用、上次测速多少 |
+| `download_baseline` | 可选指定模式 | 重新量一遍所有路的速度 |
 
-`special` 取 `ytdlp`（视频站）或 `git`（仓库）；`mode` 取 `auto`（默认）、`sandbox`、`full`。
+`download` 还有个 `special` 参数，填 `ytdlp` 下视频、填 `git` 拉仓库。
 
-## 工作原理
+## 它是怎么工作的
 
 ```
-agent 调用工具
-      │
-      ▼
-┌───────────────────────────────┐
-│ dsh/index.js                  │
-│  · 规整配置                    │
-│  · 写临时配置 JSON             │
-│  · spawn CLI                   │
-│  · 读结果文件                  │
-└───────────────┬───────────────┘
-                ▼
-┌───────────────────────────────┐
-│ download-router/bin/dl.js     │
-│  探测 → 基准 → 匹配            │
-│  → 择优 → 下载 → 降级          │
-└───────────────┬───────────────┘
-                ▼
-        { ok, path, route, kbps, attempts, … }
+AI 调工具
+   ↓
+插件（dsh/index.js）
+   · 把配置整理好
+   · 写成一份临时 JSON
+   · 启动调度器命令行
+   · 把结果读回来
+   ↓
+调度器（download-router/bin/dl.js）
+   探测 → 测速 → 挑路 → 下载 → 降级 → 兜底
+   ↓
+返回：下好了没、存哪、走的哪条路、多快
 ```
 
-三个有意为之的选择：
+三个地方是特意这么设计的：
 
-**适配层保持轻薄。** 它不 import 调度器的内部实现，只负责定位 CLI、传参数、读回 JSON。升级内核不需要动插件代码。
+**插件很薄。** 它不碰调度器的内部代码，只负责「找到它、传参数、读结果」。以后调度器升级，插件不用跟着改。
 
-**结果走文件，不走管道。** 在降权沙箱里，Windows 上 `spawn(stdio: 'pipe')` 会报 `EPERM`。适配层把请求配置写成临时文件，让 CLI 的全部 stdio 指向 `ignore`，再从另一个文件读结果。顺带的好处是：长时间下载不会占住插件的事件循环。
+**结果用文件传，不用管道。** 在受限的沙箱里，Windows 上开管道会报 `EPERM`。所以插件把请求写成临时文件，让命令行的输入输出全部丢掉，再从另一个文件读结果。顺带的好处：下载再久，也不会卡住插件的其他工作。
 
-**配置是翻译，不是复制。** profile patch 提供 `destDir`、`dataDir`、`proxy.*`，适配层把这些值写成一份每次调用独立的 JSON，用 `--config` 传给 CLI——内核包自己的配置文件从头到尾不被改动。
+**配置是翻译，不是照搬。** 你在 profile 里配的下载目录、数据目录、代理，插件会写进一份一次性的 JSON 传给调度器——不会去改调度器自己的配置文件。
 
-## CLI 定位顺序
+## 它怎么找到调度器
 
-按下面顺序找调度器，命中即停：
+按这个顺序找，找到就停：
 
-1. `DL_ROUTER_CLI` 环境变量（指向 `bin/dl.js` 的绝对路径）
-2. `node_modules/download-router`（正常包安装）
-3. 并列目录 `../download-router`（两个仓库并肩 clone）
+1. 环境变量 `DL_ROUTER_CLI`（直接指到 `bin/dl.js`）
+2. `node_modules/download-router`（正常安装的情况）
+3. 旁边的 `../download-router` 目录（两个仓库并排放）
 
-第三条是给开发用的：两个目录放一起就能跑，不必先发包。
+第三条是给开发用的：两个文件夹放一起就能跑，不用先发包。
 
-## 安装
+## 怎么装
 
-**从插件市场**
+**从插件市场装**
 
-在 DSH → 设置 → 插件市场 → 添加索引：
+在 DSH 的「设置 → 插件市场 → 添加索引」里填：
 
 ```
 https://raw.githubusercontent.com/Elgwia-dsh/dsh-download-router/main/market/index.json
 ```
 
-然后在 Discover 里安装 `dsh-download-router`，包管理器会自动从 GitHub 拉取 `download-router` 依赖。
+然后到 Discover 里装 `dsh-download-router`，下载器会作为依赖自动拉下来。
 
-**并列 clone**
+**两个仓库并排**
 
 ```
 plugins/
-  download-router/        # 内核
-  dsh-download-router/    # 本包
+  download-router/        # 下载器
+  dsh-download-router/    # 这个插件
 ```
 
-把它加进 profile 并 `pnpm install`：
+然后把它加进 profile，跑一下 `pnpm install`：
 
 ```json
 "dependencies": { "dsh-download-router": "link:/path/to/dsh-download-router" },
 "dsh": { "profile": { "bundles": ["...", "dsh-download-router"] } }
 ```
 
-首次加载需要重启宿主，或在插件面板里 disable → enable。
+第一次装要重启一次宿主，或者在插件面板里关掉再打开。
 
-## 配置
+## 怎么配
 
-包内 `cordis.patch.yml` 只有通用默认值；本机特有的路径写在 **profile 的 patch** 里：
+插件自带的配置只有通用默认值。跟这台机器有关的东西，写在 **profile 的 patch** 里：
 
 ```yaml
 - id: download-router
@@ -104,20 +100,20 @@ plugins/
       profile: '~/.config/clash/profiles/xxx.yml'
 ```
 
-空值不会被转发：空的 `destDir` 会把内核默认值覆盖成空字符串，所以适配层直接丢掉它。
+空值不会被传下去：比如 `destDir` 留空，传个空字符串过去反而会把下载器的默认值覆盖掉，所以插件直接丢掉。
 
-## 依赖
+## 需要什么
 
-- Node >= 18
-- `download-router` 包（依赖，或并列目录）
-- 至少一条可用后端——内置的 `node` https 栈就够
-- `python` / `curl` / `wget` / `aria2c` / `yt-dlp` / `git` 全部可选
+- Node 18 以上
+- `download-router` 这个包（作为依赖装，或者放旁边）
+- 至少一条能用的下载路——Node 自带的就够
+- python、curl、wget、aria2c、yt-dlp、git 全都可以没有
 
-## 已知限制
+## 它做不到的
 
-- 沙箱降权下 curl / IWR / BITS 恒不可用（系统 TLS 栈拿不到凭证）。
-- 多连接分片默认关闭。
-- 工具结果走临时文件，数据目录必须可写；不可写时内核会退到系统临时目录。
+- 沙箱里 curl、PowerShell、BITS 用不了（系统 TLS 拿不到凭证），这是权限限制。
+- 多线程分片下载默认关着。
+- 结果要经过临时文件，所以数据目录得能写；写不了时下载器会自动换到系统临时目录。
 
 ## License
 
