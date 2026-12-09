@@ -30,10 +30,13 @@ export const BASELINE_TOOL = 'download_baseline';
 function resolveCli() {
     const tries = [];
     if (process.env.DL_ROUTER_CLI) tries.push(process.env.DL_ROUTER_CLI);
-    try {
-        const pkg = require.resolve('download-router/package.json');
-        tries.push(join(dirname(pkg), 'bin', 'dl.js'));
-    } catch { /* 没装成依赖 */ }
+    for (const dep of ['multiroute-dl', 'dl-router', 'download-router']) {
+        try {
+            const pkg = require.resolve(`${dep}/package.json`);
+            tries.push(join(dirname(pkg), 'bin', 'dl.js'));
+            break;
+        } catch { /* 这个依赖名没装 */ }
+    }
     tries.push(join(PLUGIN_ROOT, '..', 'download-router', 'bin', 'dl.js'));
     tries.push(join(PLUGIN_ROOT, 'node_modules', 'download-router', 'bin', 'dl.js'));
     for (const p of tries) if (p && existsSync(p)) return p;

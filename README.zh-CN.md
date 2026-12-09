@@ -55,7 +55,15 @@ AI 调工具
 
 ## 怎么装
 
-**从插件市场装**
+**A. 从 npm 装（最简单）**
+
+```bash
+npm i -g dsh-multiroute-dl
+```
+
+下载器（npm 包 `multiroute-dl`）会作为依赖一起装上。
+
+**B. 从插件市场装**
 
 在 DSH 的「设置 → 插件市场 → 添加索引」里填：
 

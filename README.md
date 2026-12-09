@@ -55,7 +55,15 @@ The third one is for development: put both folders next to each other and it run
 
 ## Install
 
-**From the plugin market**
+**A. From npm (simplest)**
+
+```bash
+npm i -g dsh-multiroute-dl
+```
+
+The downloader (npm package `multiroute-dl`) comes with it.
+
+**B. From the plugin market**
 
 In DSH: Settings → Plugin market → Add index, and enter:
 
