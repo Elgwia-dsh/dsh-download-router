@@ -102,6 +102,22 @@ plugins/
 
 空值不会被传下去：比如 `destDir` 留空，传个空字符串过去反而会把下载器的默认值覆盖掉，所以插件直接丢掉。
 
+### 安全闸怎么配
+
+插件会把这几项一起传给调度器（`lib/guard.js` 执行校验）：
+
+- `security.allowedDestRoots`：允许写入的根目录。**不配**也会自动放进 `destDir` 和宿主工作目录，别的路径一律拒。
+- `security.allowPrivateHosts`：默认 `false`，即 `localhost`、内网段、`169.254/16` 这类地址一律拒绝（防 SSRF）。要下内网资源才需要打开。
+
+```yaml
+    security:
+      allowPrivateHosts: false
+      allowedDestRoots:
+        - 'D:/downloads'
+```
+
+代理也默认沿用宿主环境里的 `HTTPS_PROXY`/`HTTP_PROXY`，没配才退回本机 7890；拉起的子进程会继承同一套环境变量与允许目录。
+
 ## 需要什么
 
 - Node 18 以上

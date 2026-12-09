@@ -102,6 +102,22 @@ The plugin ships with generic defaults only. Anything specific to this machine g
 
 Empty values are dropped, not forwarded: an empty `destDir` would overwrite the downloader's own default with nothing.
 
+### Safety gate
+
+The adapter forwards these to the scheduler (`lib/guard.js` enforces them):
+
+- `security.allowedDestRoots` — folders that may receive files. Even when unset, `destDir` and the host working directory are added automatically; anything else is refused.
+- `security.allowPrivateHosts` — defaults to `false`, which refuses `localhost`, private ranges and `169.254/16` (SSRF protection). Turn it on only if you really need to download from a private host.
+
+```yaml
+    security:
+      allowPrivateHosts: false
+      allowedDestRoots:
+        - 'D:/downloads'
+```
+
+The proxy also defaults to the host's `HTTPS_PROXY`/`HTTP_PROXY`, falling back to the local 7890 only when neither is set; spawned processes inherit the same environment and allowed folders.
+
 ## Requirements
 
 - Node 18 or newer

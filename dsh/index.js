@@ -46,14 +46,30 @@ const CLI = resolveCli();
 function normalizeConfig(raw) {
     const c = raw ?? {};
     const dataDir = c.dataDir || join(process.env.DSH_HOME || process.cwd(), 'data', 'dsh-download-router');
+
+    // 沿用宿主：代理优先取宿主环境里的 HTTPS_PROXY/HTTP_PROXY，其次才是显式配置。
+    const envProxy = process.env.HTTPS_PROXY || process.env.https_proxy
+        || process.env.HTTP_PROXY || process.env.http_proxy;
+
+    // 允许写入的根：显式配置 + destDir + 宿主工作目录。
+    const roots = new Set();
+    for (const r of (c.security?.allowedDestRoots ?? [])) if (r) roots.add(String(r));
+    if (c.destDir) roots.add(String(c.destDir));
+    roots.add(process.cwd());
+    if (process.env.DSH_WORKSPACE_ROOT) roots.add(process.env.DSH_WORKSPACE_ROOT);
+
     // 空字符串不能传给 CLI：merge 时会把默认值覆盖成空串。
     return {
         destDir: c.destDir || undefined,
         dataDir,
         mirrors: c.mirrors !== false,
         timeoutMs: Number(c.timeoutMs ?? 600000),
+        security: {
+            allowPrivateHosts: c.security?.allowPrivateHosts === true,
+            allowedDestRoots: [...roots],
+        },
         proxy: {
-            url: c.proxy?.url || 'http://127.0.0.1:7890',
+            url: c.proxy?.url || envProxy || 'http://127.0.0.1:7890',
             autoStart: c.proxy?.autoStart !== false,
             exe: c.proxy?.exe || '',
             configDir: c.proxy?.configDir || '',
@@ -81,6 +97,11 @@ function runCli(args, cfg, timeoutMs) {
             stdio: ['ignore', 'ignore', 'ignore'],
             windowsHide: true,
             cwd: dirname(CLI),
+            // 沿用宿主环境：代理变量与允许写入的根都随进程带下去。
+            env: {
+                ...process.env,
+                DL_ALLOWED_DEST_ROOTS: (cfg.security?.allowedDestRoots ?? []).join(';'),
+            },
         });
         const cleanup = () => {
             try { unlinkSync(resultFile); } catch { /* noop */ }
