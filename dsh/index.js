@@ -11,7 +11,8 @@
  */
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, unlinkSync, mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
+import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 
@@ -46,7 +47,18 @@ function resolveCli() {
 const CLI = resolveCli();
 
 /** 极简配置解析：本包不引 download-router 的 config，避免版本耦合。 */
-function normalizeConfig(raw) {
+function inside(child, root) {
+    const a = resolve(child);
+    const b = resolve(root);
+    if (process.platform === 'win32') {
+        const la = a.toLowerCase();
+        const lb = b.toLowerCase();
+        return la === lb || la.startsWith(lb.endsWith('\\') ? lb : lb + '\\');
+    }
+    return a === b || a.startsWith(b.endsWith('/') ? b : b + '/');
+}
+
+export function normalizeConfig(raw) {
     const c = raw ?? {};
     const dataDir = c.dataDir || join(process.env.DSH_HOME || process.cwd(), 'data', 'dsh-download-router');
 
@@ -54,17 +66,28 @@ function normalizeConfig(raw) {
     const envProxy = process.env.HTTPS_PROXY || process.env.https_proxy
         || process.env.HTTP_PROXY || process.env.http_proxy;
 
-    // 允许写入的根：显式配置 + destDir + 宿主工作目录。
+    // 跟随 DSH 会话的权限模式：受限会话只允许写工作区；完整权限才放开到配置的白名单。
+    const dshMode = String(process.env.DSH_PERMISSION_MODE || 'workspace-write').toLowerCase();
+    const restricted = dshMode !== 'danger-full-access';
+    const workspace = process.env.DSH_WORKSPACE_ROOT || process.cwd();
+
     const roots = new Set();
-    for (const r of (c.security?.allowedDestRoots ?? [])) if (r) roots.add(String(r));
-    if (c.destDir) roots.add(String(c.destDir));
-    roots.add(process.cwd());
-    if (process.env.DSH_WORKSPACE_ROOT) roots.add(process.env.DSH_WORKSPACE_ROOT);
+    if (restricted) {
+        roots.add(workspace);
+        // 受限会话里 destDir 也必须落在工作区内，否则不认（不让它写到外面去）。
+        if (c.destDir && inside(c.destDir, workspace)) roots.add(String(c.destDir));
+    } else {
+        for (const r of (c.security?.allowedDestRoots ?? [])) if (r) roots.add(String(r));
+        if (c.destDir) roots.add(String(c.destDir));
+        roots.add(workspace);
+        roots.add(join(homedir(), 'Downloads'));
+    }
 
     // 空字符串不能传给 CLI：merge 时会把默认值覆盖成空串。
     return {
         destDir: c.destDir || undefined,
         dataDir,
+        mode: restricted ? 'sandbox' : 'full',
         mirrors: c.mirrors !== false,
         timeoutMs: Number(c.timeoutMs ?? 600000),
         security: {
