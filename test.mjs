@@ -154,6 +154,46 @@ t('环境比策略更严时不放宽（策略说完整、环境说只读）', ()
     });
 });
 
+t('环境里只有模式、没有工作区根 → 不拿宿主 cwd 顶替，按只读', () => {
+    withEnv({ DSH_PERMISSION_MODE: 'workspace-write' }, () => {
+        const p = permissionFromEnv();
+        assert.equal(p.mode, 'workspace-write');
+        assert.deepEqual(p.writableRoots, []);
+        const rt = buildRuntime(null, {});
+        assert.equal(rt.canWrite, false);
+        assert.match(rt.refusal, /工作区根/);
+    });
+});
+
+t('默认落盘目录：受限会话落到 <工作区>/downloads', () => {
+    withEnv({}, () => {
+        const rt = buildRuntime({ mode: 'workspace-write', workspaceRoot: WS }, {});
+        assert.equal(rt.cfg.destDir, join(WS, 'downloads'));
+    });
+});
+
+t('配了一个天花板外的 destDir → 退回 <工作区>/downloads', () => {
+    withEnv({}, () => {
+        const rt = buildRuntime({ mode: 'workspace-write', workspaceRoot: WS }, { destDir: 'C:\\Users\\x\\Downloads' });
+        assert.equal(rt.cfg.destDir, join(WS, 'downloads'));
+    });
+});
+
+t('配了工作区内的 destDir 就照用', () => {
+    withEnv({}, () => {
+        const dir = join(WS, '_downloads');
+        const rt = buildRuntime({ mode: 'workspace-write', workspaceRoot: WS }, { destDir: dir });
+        assert.equal(rt.cfg.destDir, dir);
+    });
+});
+
+t('完整权限下 destDir 未配置时不写死路径', () => {
+    withEnv({}, () => {
+        const rt = buildRuntime({ mode: 'danger-full-access', workspaceRoot: WS }, {});
+        assert.equal(rt.cfg.destDir, undefined);
+    });
+});
+
 t('权限描述可读', () => {
     const text = describePermission(permissionFromPolicy({ mode: 'workspace-write', workspaceRoot: WS }));
     assert.match(text, /workspace-write/);

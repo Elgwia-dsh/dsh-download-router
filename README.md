@@ -8,6 +8,12 @@ It does not download anything itself. It gives the AI three extra tools and hand
 
 This repository is the **DSH plugin**. The downloader itself lives in the `download-router` repository.
 
+> **Package name**: on npm it is `dsh-multiroute-dl` (`dsh-download-router` was taken); the repository
+> is still called `dsh-download-router`. The bundled `cordis.patch.yml` must name the **package**, not
+> the repository — otherwise the profile fails with `ERR_MODULE_NOT_FOUND` / `bundle application: failed`.
+> That is fixed in **1.0.3**; 1.0.2 and earlier install broken. Upgrade, or edit `name:` in
+> `node_modules/dsh-multiroute-dl/cordis.patch.yml` by hand (a reinstall overwrites it).
+
 ## The three tools
 
 | Tool | How to call it | What it does |
@@ -39,7 +45,7 @@ Three things are on purpose:
 
 **The plugin stays thin.** It never touches the scheduler's internals — it finds it, passes arguments, reads a result. Upgrading the downloader never means editing plugin code.
 
-**Results travel in files, not pipes.** In a restricted sandbox, Windows refuses to create pipes (`EPERM`). So the plugin writes the request to a temp file, throws away all command-line output, and reads the answer from another file. Bonus: a long download never blocks the rest of the plugin.
+**Results mostly travel in files, not pipes.** In a restricted sandbox, Windows refuses to create pipes (`EPERM`). So downloads and speed tests write the request to a temp file, discard all command-line output, and read the answer from another file. Bonus: a long download never blocks the rest of the plugin. The one exception is `download_status`: its answer is small, so it goes over stdout (config in `DL_CONFIG_JSON`) and a read-only session can still ask for it without creating any file.
 
 **Config is translated, not copied.** Whatever you set in the profile — download folder, data folder, proxy — is written into a one-off JSON and passed to the scheduler. The downloader's own config file is never modified.
 
@@ -96,7 +102,7 @@ The plugin ships with generic defaults only. Anything specific to this machine g
 
 ```yaml
 - id: download-router
-  name: 'dsh-download-router'
+  name: 'dsh-multiroute-dl'      # the package name, not the repository name
   config:
     destDir: '~/Downloads'
     dataDir: '~/.download-router'
@@ -110,11 +116,17 @@ The plugin ships with generic defaults only. Anything specific to this machine g
 
 Empty values are dropped, not forwarded: an empty `destDir` would overwrite the downloader's own default with nothing.
 
+Leave `destDir` empty, or point it inside the workspace. In a confined session an empty value lands in
+`<workspace>/downloads`; a path outside the ceiling (for example `~/Downloads` when the host's cwd is the
+profile directory) is refused on the first download.
+
 ### Safety gate
 
 The adapter forwards these to the scheduler (`lib/guard.js` enforces them):
 
-- `security.allowedDestRoots` — folders that may receive files. Even when unset, `destDir` and the host working directory are added automatically; anything else is refused.
+- `security.allowedDestRoots` — folders that may receive files. It can only **narrow** what the host
+  allows: roots outside the ceiling are dropped, and leaving it unset means "use the host's writable
+  roots". An empty intersection means nothing may be written.
 - `security.allowPrivateHosts` — defaults to `false`, which refuses `localhost`, private ranges and `169.254/16` (SSRF protection). Turn it on only if you really need to download from a private host.
 
 ```yaml

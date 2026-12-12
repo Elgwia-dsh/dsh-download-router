@@ -8,6 +8,12 @@
 
 这个仓库是 **DSH 插件**；下载器本身在 `download-router` 那个仓库。
 
+> **包名**：npm 上是 `dsh-multiroute-dl`（`dsh-download-router` 在 npm 被占），仓库名仍叫 `dsh-download-router`。
+> 插件自带的 `cordis.patch.yml` 里 `name` 必须写包名，否则 profile 加载时报
+> `ERR_MODULE_NOT_FOUND`、`bundle application: failed`。这条 **1.0.3 才修**：
+> 1.0.2 及以前装完是坏的，请升级，或者手动把 `node_modules/dsh-multiroute-dl/cordis.patch.yml`
+> 里的 `name:` 改成 `dsh-multiroute-dl`（重装会覆盖）。
+
 ## 多出来的三个工具
 
 | 工具 | 怎么用 | 干什么 |
@@ -39,7 +45,10 @@ AI 调工具
 
 **插件很薄。** 它不碰调度器的内部代码，只负责「找到它、传参数、读结果」。以后调度器升级，插件不用跟着改。
 
-**结果用文件传，不用管道。** 在受限的沙箱里，Windows 上开管道会报 `EPERM`。所以插件把请求写成临时文件，让命令行的输入输出全部丢掉，再从另一个文件读结果。顺带的好处：下载再久，也不会卡住插件的其他工作。
+**结果大多走文件。** 在受限的沙箱里，Windows 上开管道会报 `EPERM`。所以下载/测速把请求写成临时文件，
+让命令行的输入输出全部丢掉，再从另一个文件读结果；顺带的好处是下载再久也不会卡住插件。
+只有一个例外：`download_status` 的结果小，走 stdout（配置走 `DL_CONFIG_JSON`），
+这样**只读会话也能查状态**，一个临时文件都不用建。
 
 **配置是翻译，不是照搬。** 你在 profile 里配的下载目录、数据目录、代理，插件会写进一份一次性的 JSON 传给调度器——不会去改调度器自己的配置文件。
 
@@ -96,7 +105,7 @@ plugins/
 
 ```yaml
 - id: download-router
-  name: 'dsh-download-router'
+  name: 'dsh-multiroute-dl'      # 必须是包名，不是仓库名
   config:
     destDir: '~/Downloads'
     dataDir: '~/.download-router'
@@ -108,13 +117,16 @@ plugins/
       profile: '~/.config/clash/profiles/xxx.yml'
 ```
 
+`destDir` 建议留空或写工作区内的路径：受限会话里留空会落到 `<工作区>/downloads`，
+写一个天花板外的路径（比如宿主 cwd 在 profile 目录时的 `~/Downloads`）第一次下载就会被拒。
 空值不会被传下去：比如 `destDir` 留空，传个空字符串过去反而会把下载器的默认值覆盖掉，所以插件直接丢掉。
 
 ### 安全闸怎么配
 
 插件会把这几项一起传给调度器（`lib/guard.js` 执行校验）：
 
-- `security.allowedDestRoots`：允许写入的根目录。**不配**也会自动放进 `destDir` 和宿主工作目录，别的路径一律拒。
+- `security.allowedDestRoots`：允许写入的根目录。它只能是**宿主权限内的收窄**——天花板外的路径会被丢掉；
+  不配就等于「用宿主的可写根」。交集为空时一个根都不许写。
 - `security.allowPrivateHosts`：默认 `false`，即 `localhost`、内网段、`169.254/16` 这类地址一律拒绝（防 SSRF）。要下内网资源才需要打开。
 
 ```yaml

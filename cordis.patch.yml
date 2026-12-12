@@ -1,12 +1,16 @@
-# dsh-download-router bundle patch
+# dsh-multiroute-dl bundle patch
 #
-# 只有一个条目。所有字段都有通用默认值；这里写的是「显式覆盖」，
-# 换台机器部署时删掉不存在的项即可（缺省会自动探测）。
+# 只有一个条目。name 必须等于 npm 包名：cordis 按包名在 profile 的
+# node_modules 里解析，写错就是 ERR_MODULE_NOT_FOUND（bundle application: failed）。
+#
+# 所有字段都有通用默认值；这里写的是「显式覆盖」，换台机器部署时删掉
+# 不存在的项即可（缺省会自动探测）。
 - insert:
     - id: download-router
-      name: 'dsh-download-router'
+      name: 'dsh-multiroute-dl'
       config:
-        # 落地目录。不填则用系统「下载」目录。
+        # 落盘目录。留空则不写死路径：受限会话里落到 <工作区>/downloads，
+        # 完整权限下才用系统「下载」目录。写死一个天花板外的路径会被拒。
         destDir: ''
         # 代理：autoStart 只有在 exe 与订阅都能定位时才会真的拉起。
         proxy:

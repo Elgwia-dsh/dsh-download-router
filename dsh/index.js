@@ -110,19 +110,30 @@ export function permissionFromPolicy(policy, source = 'sandboxPolicy') {
     };
 }
 
-/** 退化路径：宿主启动时的环境变量。 */
+/** 退化路径：宿主启动时的环境变量。没有工作区根就不给根（不拿宿主 cwd 顶替）。 */
 export function permissionFromEnv(env = process.env) {
     const mode = String(env.DSH_PERMISSION_MODE || '').trim().toLowerCase();
     const root = String(env.DSH_WORKSPACE_ROOT || '').trim();
     if (!MODES.includes(mode) && !root) return null;
     return permissionFromPolicy({
         mode: MODES.includes(mode) ? mode : 'read-only',
-        workspaceRoot: root || process.cwd(),
+        ...(root ? { workspaceRoot: root } : {}),
     }, 'env');
 }
 
 function unknownPermission(reason = '宿主没有暴露会话权限（sandboxPolicy 服务不可用，也没有 DSH_PERMISSION_MODE），按只读处理') {
     return { mode: 'read-only', writableRoots: [], source: 'unknown', unknown: true, reason };
+}
+
+/** 拒绝原因：说清楚是哪一条不满足，而不是一句「没权限」。 */
+export function denialReason(permission) {
+    if (!permission) return '没有宿主权限信息，按只读处理';
+    if (permission.unknown) return permission.reason || '宿主权限未知，按只读处理';
+    if (permission.mode === 'read-only') return permission.reason || '宿主权限是只读：下载与测速都不落盘';
+    if (permission.mode === 'workspace-write' && permission.writableRoots.length === 0) {
+        return '宿主是只写工作区，但没给出工作区根（缺 DSH_WORKSPACE_ROOT，也不拿宿主 cwd 顶替），按只读处理';
+    }
+    return '';
 }
 
 /** 按名字取服务（不依赖注入声明）。 */
@@ -197,8 +208,16 @@ export function buildRuntime(policy, config) {
     // 传输模式同样跟着天花板：只有宿主本来就是完整权限才允许 full。
     const transportFull = permission.mode === 'danger-full-access';
 
+    // 默认落盘目录：受限会话里落到 <工作区>/downloads。
+    // 不这么做的话，配一个天花板外的 destDir（或干脆没配）第一次下载就被拒。
+    const configuredDest = c.destDir ? String(c.destDir) : '';
+    const destInside = Boolean(configuredDest) && permission.writableRoots.some((r) => inside(configuredDest, r));
+    const destDir = !canWrite || transportFull
+        ? (configuredDest || undefined)
+        : (configuredDest && destInside ? configuredDest : join(workspaceRoot, 'downloads'));
+
     const cfg = {
-        destDir: c.destDir || undefined,
+        destDir,
         dataDir,
         mode: transportFull ? 'full' : 'sandbox',
         mirrors: c.mirrors !== false,
@@ -236,9 +255,10 @@ export function describePermission(permission) {
 }
 
 function refusalText(permission) {
+    const reason = denialReason(permission);
     return [
         `宿主权限不允许落盘：${describePermission(permission)}`,
-        permission.reason ? `原因：${permission.reason}` : '',
+        reason ? `原因：${reason}` : '',
         '下载与测速都会写文件，所以这次什么都没做。要落盘请让舰长把会话权限切到 workspace-write 或 danger-full-access。',
     ].filter(Boolean).join('\n');
 }
@@ -444,6 +464,7 @@ function makeStatusTool({ ctx, config }) {
             const tools = Object.entries(t).map(([k, v]) => `${k}=${v ? 'ok' : '—'}`).join('  ');
             const lines = [
                 `权限：${r.permission?.text ?? describePermission(rt.permission)}${rt.canWrite ? '' : '（只读：下载与测速会被拒绝）'}`,
+                `落盘目录：${rt.cfg.destDir ?? '（未配置，完整权限下用系统「下载」目录）'}`,
                 `数据目录：${rt.cfg.dataDir}${rt.canWrite ? '' : '（只读，不落盘）'}`,
                 `环境：${r.env?.mode} 模式｜代理 ${r.env?.proxy?.alive ? '在' : '不在'}｜平台 ${r.env?.os?.platform}`,
                 `后端：${tools}`,

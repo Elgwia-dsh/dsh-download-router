@@ -1,5 +1,25 @@
 # Changelog
 
+## [1.0.3] — 2026-12-12
+
+修复另一台机器部署时踩到的两个坑。
+
+### Fixed
+
+- **包内置 patch 的 `name` 写成了仓库名**：`cordis.patch.yml` 里是 `dsh-download-router`，
+  而 npm 包名是 `dsh-multiroute-dl`。后者才是 profile `node_modules` 里的目录名，
+  于是加载时报 `ERR_MODULE_NOT_FOUND` / `bundle application: failed`。现在写包名。
+  （1.0.2 及以前装完是坏的；profile 层用同 id 条目也改不了 `name`，只能改包内文件。）
+- **默认落盘目录**：`destDir` 留空、或配了一个天花板外的路径（宿主 cwd 在 profile 目录时很常见），
+  第一次下载直接被拒。现在受限会话里自动落到 `<工作区>/downloads`，只有完整权限才沿用配置。
+- **环境变量兜底不再拿宿主 cwd 顶替工作区根**：没有 `DSH_WORKSPACE_ROOT` 时按只读处理，
+  不会因为 cwd 恰好可写就把文件下到 profile 目录里。
+
+### Changed
+
+- 拒绝原因更具体：区分「只读」「只写工作区但没给根」「权限未知」三种。
+- `download_status` 多一行「落盘目录」。
+
 ## [1.0.2] — 2026-12-12
 
 权限以宿主为上限，参数不能提权，只读会话拒绝写入。
