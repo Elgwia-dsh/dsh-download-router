@@ -3,16 +3,23 @@
  *
  * 内核在 download-router 包里（zero-dependency CLI）；本包只负责：
  *   1. 注册 download / download_status / download_baseline 三个工具
- *   2. 把参数翻译成 CLI 参数
- *   3. 生成临时配置、spawn CLI、把结果文件读回来
+ *   2. 定权限天花板：从宿主 sandboxPolicy 服务取当前会话的策略，进程内取值，
+ *      模型参数与插件配置都改不到它
+ *   3. 把参数翻译成 CLI 参数、spawn CLI、把结果读回来
+ *
+ * 权限口径（与 DSH 一致）：
+ *   read-only           → 下载与测速一律拒绝（不落盘，连临时文件都不建）
+ *   workspace-write     → 只写工作区（含宿主额外授予的目录），配置只能收窄
+ *   danger-full-access  → 放开到配置白名单，仍不是任意路径
+ *   ★ 参数不能提权：工具参数 dest / mode、CLI 的 --mode、配置文件里的 permission
+ *     都只能更严；宿主没给策略时按只读处理（fail closed）。
  *
  * CLI 的定位顺序（任一命中即可）：
- *   DL_ROUTER_CLI 环境变量 → node_modules/download-router → 并列目录 ../download-router
+ *   DL_ROUTER_CLI 环境变量 → node_modules/multiroute-dl → 并列目录 ../download-router
  */
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, unlinkSync, mkdirSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { homedir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 
@@ -21,17 +28,28 @@ const PLUGIN_ROOT = join(HERE, '..');
 const require = createRequire(import.meta.url);
 
 export const name = 'dsh-download-router';
+
+// sandboxPolicy 是宿主内的服务：模型碰不到。用 ctx.get 取（不强制注入，
+// 组合里没有它时插件照常加载），拿不到再退到环境变量，再拿不到按只读。
 export const inject = ['tools'];
 
 export const DOWNLOAD_TOOL = 'download';
 export const STATUS_TOOL = 'download_status';
 export const BASELINE_TOOL = 'download_baseline';
 
+export const MODES = Object.freeze(['read-only', 'workspace-write', 'danger-full-access']);
+
+const MODE_LABEL = {
+    'read-only': '只读',
+    'workspace-write': '只写工作区',
+    'danger-full-access': '完整权限',
+};
+
 /** 找 download-router 的 CLI 入口。 */
 function resolveCli() {
     const tries = [];
     if (process.env.DL_ROUTER_CLI) tries.push(process.env.DL_ROUTER_CLI);
-    for (const dep of ['multiroute-dl', 'dl-router', 'download-router']) {
+    for (const dep of ['multiroute-dl', 'download-router']) {
         try {
             const pkg = require.resolve(`${dep}/package.json`);
             tries.push(join(dirname(pkg), 'bin', 'dl.js'));
@@ -46,10 +64,12 @@ function resolveCli() {
 
 const CLI = resolveCli();
 
-/** 极简配置解析：本包不引 download-router 的 config，避免版本耦合。 */
+/* ───────────────────────── 权限天花板 ───────────────────────── */
+
 function inside(child, root) {
-    const a = resolve(child);
-    const b = resolve(root);
+    if (!child || !root) return false;
+    const a = resolve(String(child));
+    const b = resolve(String(root));
     if (process.platform === 'win32') {
         const la = a.toLowerCase();
         const lb = b.toLowerCase();
@@ -58,101 +78,261 @@ function inside(child, root) {
     return a === b || a.startsWith(b.endsWith('/') ? b : b + '/');
 }
 
-export function normalizeConfig(raw) {
-    const c = raw ?? {};
-    const dataDir = c.dataDir || join(process.env.DSH_HOME || process.cwd(), 'data', 'dsh-download-router');
+function unique(list) {
+    const out = [];
+    const seen = new Set();
+    for (const item of list) {
+        if (!item) continue;
+        const key = process.platform === 'win32' ? String(item).toLowerCase() : String(item);
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push(String(item));
+    }
+    return out;
+}
 
-    // 沿用宿主：代理优先取宿主环境里的 HTTPS_PROXY/HTTP_PROXY，其次才是显式配置。
-    const envProxy = process.env.HTTPS_PROXY || process.env.https_proxy
-        || process.env.HTTP_PROXY || process.env.http_proxy;
+/** 把宿主给的策略规范成内部形状。 */
+export function permissionFromPolicy(policy, source = 'sandboxPolicy') {
+    if (!policy || typeof policy !== 'object') return null;
+    const mode = MODES.includes(policy.mode) ? policy.mode : null;
+    const roots = unique([
+        ...(policy.workspaceRoot ? [policy.workspaceRoot] : []),
+        ...(Array.isArray(policy.additionalWritableRoots) ? policy.additionalWritableRoots : []),
+        ...(Array.isArray(policy.writableRoots) ? policy.writableRoots : []),
+    ].filter((r) => typeof r === 'string' && r.trim()));
+    if (!mode && roots.length === 0) return null;
+    return {
+        mode: mode ?? 'read-only',
+        // 只读就是哪儿都不许写，根目录留着会骗人。
+        writableRoots: (mode ?? 'read-only') === 'read-only' ? [] : roots,
+        source,
+        ...(policy.sessionId ? { sessionId: String(policy.sessionId) } : {}),
+    };
+}
 
-    // 跟随 DSH 会话的权限模式：受限会话只允许写工作区；完整权限才放开到配置的白名单。
-    const dshMode = String(process.env.DSH_PERMISSION_MODE || 'workspace-write').toLowerCase();
-    const restricted = dshMode !== 'danger-full-access';
-    const workspace = process.env.DSH_WORKSPACE_ROOT || process.cwd();
+/** 退化路径：宿主启动时的环境变量。 */
+export function permissionFromEnv(env = process.env) {
+    const mode = String(env.DSH_PERMISSION_MODE || '').trim().toLowerCase();
+    const root = String(env.DSH_WORKSPACE_ROOT || '').trim();
+    if (!MODES.includes(mode) && !root) return null;
+    return permissionFromPolicy({
+        mode: MODES.includes(mode) ? mode : 'read-only',
+        workspaceRoot: root || process.cwd(),
+    }, 'env');
+}
 
-    const roots = new Set();
-    if (restricted) {
-        roots.add(workspace);
-        // 受限会话里 destDir 也必须落在工作区内，否则不认（不让它写到外面去）。
-        if (c.destDir && inside(c.destDir, workspace)) roots.add(String(c.destDir));
-    } else {
-        for (const r of (c.security?.allowedDestRoots ?? [])) if (r) roots.add(String(r));
-        if (c.destDir) roots.add(String(c.destDir));
-        roots.add(workspace);
-        roots.add(join(homedir(), 'Downloads'));
+function unknownPermission(reason = '宿主没有暴露会话权限（sandboxPolicy 服务不可用，也没有 DSH_PERMISSION_MODE），按只读处理') {
+    return { mode: 'read-only', writableRoots: [], source: 'unknown', unknown: true, reason };
+}
+
+/** 按名字取服务（不依赖注入声明）。 */
+function serviceOf(ctx, name) {
+    if (!ctx) return undefined;
+    try {
+        const got = typeof ctx.get === 'function' ? ctx.get(name) : undefined;
+        if (got) return got;
+    } catch { /* 服务不存在 */ }
+    try { return ctx[name]; } catch { return undefined; }
+}
+
+/** 会话对象：宿主工具上下文给的 agent → session。 */
+function sessionOf(ctx, exec) {
+    const direct = exec?.agent?.session;
+    if (direct) return direct;
+    const id = exec?.agent?.id;
+    if (!id) return null;
+    try { return serviceOf(ctx, 'sessions')?.get?.(id) ?? null; } catch { return null; }
+}
+
+/**
+ * 当前会话的宿主策略。只信进程内的服务；拿不到会话就不猜（不退回部署默认值，
+ * 否则一个只读会话会被当成默认的 workspace-write）。
+ */
+export function hostPolicy(ctx, exec) {
+    const svc = serviceOf(ctx, 'sandboxPolicy');
+    if (!svc || typeof svc.resolve !== 'function') return null;
+    const session = sessionOf(ctx, exec);
+    if (!session) return null;
+    try { return svc.resolve({ session }); } catch { return null; }
+}
+
+/** 这次调用实际生效的权限。 */
+export function permissionFor(ctx, exec) {
+    return permissionFromPolicy(hostPolicy(ctx, exec)) ?? permissionFromEnv() ?? unknownPermission();
+}
+
+/**
+ * 由「宿主策略 + 插件配置」算出这次调用能做什么。
+ * 纯函数，方便单测；不读写磁盘。
+ */
+export function buildRuntime(policy, config) {
+    const c = config ?? {};
+    const permission = permissionFromPolicy(policy) ?? permissionFromEnv() ?? unknownPermission();
+
+    const canWrite = permission.unknown !== true
+        && permission.mode !== 'read-only'
+        && (permission.mode === 'danger-full-access' || permission.writableRoots.length > 0);
+
+    const workspaceRoot = (policy?.workspaceRoot && String(policy.workspaceRoot))
+        || process.env.DSH_WORKSPACE_ROOT
+        || process.cwd();
+
+    // 数据目录（基准/历史/临时交接）必须住在天花板内，否则退到工作区里自建。
+    let dataDir = c.dataDir || join(process.env.DSH_HOME || process.cwd(), 'data', 'dsh-download-router');
+    if (canWrite && !permission.writableRoots.some((r) => inside(dataDir, r))) {
+        dataDir = join(workspaceRoot, '.dsh-download-router');
     }
 
-    // 空字符串不能传给 CLI：merge 时会把默认值覆盖成空串。
-    return {
+    // 配置里的白名单只能收窄：天花板外的根直接丢掉。
+    const declared = (c.security?.allowedDestRoots ?? []).filter(Boolean).map(String);
+    const narrowed = declared.filter((r) => permission.writableRoots.some((b) => inside(r, b)));
+    const allowed = !canWrite
+        ? []
+        : permission.mode === 'danger-full-access'
+            ? (declared.length
+                ? unique([...declared, ...(c.destDir ? [String(c.destDir)] : [])])
+                : unique([...permission.writableRoots, ...(c.destDir ? [String(c.destDir)] : [])]))
+            : (declared.length ? narrowed : permission.writableRoots);
+
+    // 传输模式同样跟着天花板：只有宿主本来就是完整权限才允许 full。
+    const transportFull = permission.mode === 'danger-full-access';
+
+    const cfg = {
         destDir: c.destDir || undefined,
         dataDir,
-        mode: restricted ? 'sandbox' : 'full',
+        mode: transportFull ? 'full' : 'sandbox',
         mirrors: c.mirrors !== false,
         timeoutMs: Number(c.timeoutMs ?? 600000),
         security: {
             allowPrivateHosts: c.security?.allowPrivateHosts === true,
-            allowedDestRoots: [...roots],
+            allowedDestRoots: allowed,
         },
         proxy: {
-            url: c.proxy?.url || envProxy || 'http://127.0.0.1:7890',
+            url: c.proxy?.url || process.env.HTTPS_PROXY || process.env.https_proxy
+                || process.env.HTTP_PROXY || process.env.http_proxy || 'http://127.0.0.1:7890',
             autoStart: c.proxy?.autoStart !== false,
             exe: c.proxy?.exe || '',
             configDir: c.proxy?.configDir || '',
             profile: c.proxy?.profile || '',
         },
+        // 判定参数原样透传（内核有同名默认值）
+        ...(c.probeConcurrency ? { probeConcurrency: Number(c.probeConcurrency) } : {}),
+        ...(c.probeBytes ? { probeBytes: Number(c.probeBytes) } : {}),
+        ...(c.failRatio ? { failRatio: Number(c.failRatio) } : {}),
+        ...(c.floorRatio ? { floorRatio: Number(c.floorRatio) } : {}),
+        ...(c.baselineTtlHours ? { baselineTtlHours: Number(c.baselineTtlHours) } : {}),
+        ...(c.cookies ? { cookies: String(c.cookies) } : {}),
+        permission,
     };
+
+    return { permission, canWrite, cfg, refusal: canWrite ? '' : refusalText(permission) };
 }
 
-function runCli(args, cfg, timeoutMs) {
-    return new Promise((resolve) => {
+export function describePermission(permission) {
+    if (!permission) return '未知（按只读处理）';
+    const label = MODE_LABEL[permission.mode] ?? permission.mode;
+    const roots = permission.writableRoots?.length ? permission.writableRoots.join('；') : '无';
+    return `${permission.mode}（${label}，来源 ${permission.source}）｜可写根：${roots}`;
+}
+
+function refusalText(permission) {
+    return [
+        `宿主权限不允许落盘：${describePermission(permission)}`,
+        permission.reason ? `原因：${permission.reason}` : '',
+        '下载与测速都会写文件，所以这次什么都没做。要落盘请让舰长把会话权限切到 workspace-write 或 danger-full-access。',
+    ].filter(Boolean).join('\n');
+}
+
+/** 工具参数里的 mode 只能更严。 */
+export function clampMode(requested, permission) {
+    if (!requested || requested === 'auto') return undefined;
+    if (requested === 'full' && permission?.mode !== 'danger-full-access') return 'sandbox';
+    return requested;
+}
+
+/* ───────────────────────── CLI 调用 ───────────────────────── */
+
+/**
+ * @param {'file'|'stdout'} capture
+ *   file   —— 配置与结果都走临时文件（下载/测速本来就要落盘）。
+ *   stdout —— 配置走 DL_CONFIG_JSON、结果走 stdout，一个临时文件都不建（只读也能查状态）。
+ */
+function runCli(args, cfg, timeoutMs, { capture = 'file' } = {}) {
+    return new Promise((resolvePromise) => {
         if (!CLI) {
-            return resolve({
+            return resolvePromise({
                 ok: false,
                 error: '找不到 download-router 的 CLI（装依赖，或设 DL_ROUTER_CLI 指向 bin/dl.js）',
             });
         }
-        const dir = join(cfg.dataDir, 'tmp');
-        mkdirSync(dir, { recursive: true });
-        const stamp = `${process.pid}-${Date.now()}`;
-        const cfgFile = join(dir, `cfg-${stamp}.json`);
-        const resultFile = join(dir, `res-${stamp}.json`);
-        writeFileSync(cfgFile, JSON.stringify(cfg), 'utf8');
 
-        const p = spawn(process.execPath, [CLI, ...args, '--config', cfgFile, '--result', resultFile], {
-            stdio: ['ignore', 'ignore', 'ignore'],
+        const argv = [...args];
+        const env = {
+            ...process.env,
+            DL_ALLOWED_DEST_ROOTS: (cfg.security?.allowedDestRoots ?? []).join(';'),
+            // 权限随进程带下去：内核只认这几条环境变量 + 自己的判定，配置里的
+            // permission 一律忽略（配置文件谁都能改，不能当权限来源）。
+            DL_HOST_MODE: cfg.permission?.mode ?? 'read-only',
+            DL_HOST_ROOTS: (cfg.permission?.writableRoots ?? []).join(';'),
+        };
+        let resultFile = null;
+        let cleanup = () => {};
+
+        if (capture === 'stdout') {
+            env.DL_CONFIG_JSON = JSON.stringify(cfg);
+        } else {
+            const dir = join(cfg.dataDir, 'tmp');
+            try { mkdirSync(dir, { recursive: true }); } catch { /* 交给 CLI 报错 */ }
+            const stamp = `${process.pid}-${Date.now()}`;
+            const cfgFile = join(dir, `cfg-${stamp}.json`);
+            resultFile = join(dir, `res-${stamp}.json`);
+            writeFileSync(cfgFile, JSON.stringify(cfg), 'utf8');
+            argv.push('--config', cfgFile, '--result', resultFile);
+            cleanup = () => {
+                try { unlinkSync(resultFile); } catch { /* noop */ }
+                try { unlinkSync(cfgFile); } catch { /* noop */ }
+            };
+        }
+
+        const p = spawn(process.execPath, [CLI, ...argv], {
+            stdio: ['ignore', capture === 'stdout' ? 'pipe' : 'ignore', 'ignore'],
             windowsHide: true,
             cwd: dirname(CLI),
-            // 沿用宿主环境：代理变量与允许写入的根都随进程带下去。
-            env: {
-                ...process.env,
-                DL_ALLOWED_DEST_ROOTS: (cfg.security?.allowedDestRoots ?? []).join(';'),
-            },
+            env,
         });
-        const cleanup = () => {
-            try { unlinkSync(resultFile); } catch { /* noop */ }
-            try { unlinkSync(cfgFile); } catch { /* noop */ }
-        };
+
+        let out = '';
+        if (capture === 'stdout' && p.stdout) {
+            p.stdout.setEncoding('utf8');
+            p.stdout.on('data', (d) => { if (out.length < 8 * 1024 * 1024) out += d; });
+        }
+
+        const finish = (data) => { cleanup(); resolvePromise(data); };
         const timer = setTimeout(() => {
             try { p.kill(); } catch { /* noop */ }
-            cleanup();
-            resolve({ ok: false, error: `CLI 超时（${timeoutMs} ms）`, timedOut: true });
+            finish({ ok: false, error: `CLI 超时（${timeoutMs} ms）`, timedOut: true });
         }, timeoutMs);
+
         p.on('exit', (code) => {
             clearTimeout(timer);
+            if (capture === 'stdout') {
+                let data = null;
+                try { data = JSON.parse(out); } catch { /* 读不到 */ }
+                if (!data) return finish({ ok: false, error: `CLI 退出码 ${code}，stdout 里没有 JSON：${out.slice(0, 200)}` });
+                return finish(data);
+            }
             let data = null;
             try { data = JSON.parse(readFileSync(resultFile, 'utf8')); } catch { /* 读不到 */ }
-            cleanup();
-            if (!data) return resolve({ ok: false, error: `CLI 退出码 ${code}，没有结果文件` });
-            resolve(data);
+            finish(data ?? { ok: false, error: `CLI 退出码 ${code}，没有结果文件` });
         });
         p.on('error', (e) => {
             clearTimeout(timer);
-            cleanup();
-            resolve({ ok: false, error: String(e.message || e) });
+            finish({ ok: false, error: String(e.message || e) });
         });
     });
 }
+
+/* ───────────────────────── 工具 ───────────────────────── */
 
 function fmtBytes(n) {
     if (!n && n !== 0) return '?';
@@ -174,6 +354,7 @@ function summaryText(r) {
         return lines.join('\n');
     }
     const lines = [`下载失败：${r.reason || r.error || '未知原因'}`];
+    if (r.permission) lines.push(`宿主权限：${r.permission}`);
     if (r.url) lines.push(`URL：${r.url}`);
     if (r.suggestedDest) lines.push(`建议落盘：${r.suggestedDest}`);
     if (r.fastest) lines.push(`最快的一条：${r.fastest.route}（${r.fastest.kbps} KB/s）`);
@@ -181,7 +362,7 @@ function summaryText(r) {
     return lines.join('\n');
 }
 
-function makeDownloadTool({ cfg, log }) {
+function makeDownloadTool({ ctx, config, log }) {
     return {
         name: DOWNLOAD_TOOL,
         description:
@@ -189,7 +370,8 @@ function makeDownloadTool({ cfg, log }) {
             + 'OpenSSL 栈（node/python）、系统栈（curl/wget/aria2c/IWR/BITS）、特殊路径（yt-dlp/git），'
             + '外加镜像变体（GitHub 加速、HF 镜像、npm 镜像）。所有候选一起匹配（分批并发），只单路下载；'
             + '低于基准 80% 判假 pass 就降级，全级不达标用 ≥ 基准 50% 的最快一条（标记 degraded），'
-            + '再不行返回 fallback 让人工下。沙箱与全权限两套基准分开存。'
+            + '再不行返回 fallback 让人工下。'
+            + '落盘位置以宿主权限为上限：只读会话会直接拒绝，参数不能提权。'
             + '★ 任何要落盘的下载都先走它，不要自己拼 curl/wget。',
         parameters: {
             type: 'object',
@@ -199,7 +381,7 @@ function makeDownloadTool({ cfg, log }) {
                 dest: { type: 'string', description: '可选：落盘路径（含文件名）。不填则用配置的 destDir/<URL 文件名>。' },
                 sha256: { type: 'string', description: '可选：期望的 SHA256；给了就会校验。' },
                 timeoutMs: { type: 'number', description: '可选：单次下载预算（毫秒），默认取配置。' },
-                mode: { type: 'string', enum: ['auto', 'sandbox', 'full'], description: '可选：强制权限模式；默认 auto。' },
+                mode: { type: 'string', enum: ['auto', 'sandbox', 'full'], description: '可选：传输模式；只能比宿主权限更严，请求 full 在受限会话里会被降成 sandbox。' },
                 special: { type: 'string', enum: ['ytdlp', 'git'], description: '可选：视频站走 ytdlp、仓库走 git。' },
                 refreshBaseline: { type: 'boolean', description: '可选：强制重测基准。' },
             },
@@ -215,42 +397,54 @@ function makeDownloadTool({ cfg, log }) {
             render(_a, v) { return [{ type: 'text', text: String(v?.text ?? '') }]; },
         },
         timeoutMs: 15 * 60_000,
-        async execute(args) {
+        async execute(args, exec) {
             const url = String(args?.url ?? '');
             if (!url) return { text: '缺少 url。' };
-            const budget = Number(args?.timeoutMs ?? cfg.timeoutMs) + 90_000;
+
+            const rt = buildRuntime(hostPolicy(ctx, exec), config);
+            if (!rt.canWrite) {
+                log?.('info', `download ${url} → 拒绝（${rt.permission.mode}）`);
+                return { text: rt.refusal, ok: false, path: '' };
+            }
+
+            const budget = Number(args?.timeoutMs ?? rt.cfg.timeoutMs) + 90_000;
             const cliArgs = [url];
             if (args?.dest) cliArgs.push('--dest', String(args.dest));
             if (args?.sha256) cliArgs.push('--sha256', String(args.sha256));
             if (args?.timeoutMs) cliArgs.push('--timeout', String(args.timeoutMs));
-            if (args?.mode && args.mode !== 'auto') cliArgs.push('--mode', String(args.mode));
+            const mode = clampMode(args?.mode, rt.permission);
+            if (mode) cliArgs.push('--mode', mode);
             if (args?.special) cliArgs.push('--special', String(args.special));
             if (args?.refreshBaseline) cliArgs.push('--refresh');
-            const r = await runCli(cliArgs, cfg, budget);
+
+            const r = await runCli(cliArgs, rt.cfg, budget);
             log?.('info', `download ${url} → ${r.ok ? r.route : 'fallback'} (${r.kbps ?? 0} KB/s)`);
             return { text: summaryText(r), ok: Boolean(r.ok), path: r.path ?? r.suggestedDest ?? '' };
         },
     };
 }
 
-function makeStatusTool({ cfg }) {
+function makeStatusTool({ ctx, config }) {
     return {
         name: STATUS_TOOL,
         description:
-            '查下载调度器状态：当前权限模式、代理、各传输后端是否可用、基准速度、路径表。'
-            + '排「为什么慢/为什么失败」时先看它。',
+            '查下载调度器状态：当前权限天花板、代理、各传输后端是否可用、基准速度、路径表。'
+            + '只读会话也能用（不落盘）。排「为什么慢/为什么失败」时先看它。',
         parameters: { type: 'object', additionalProperties: false, properties: {} },
         output: {
             schema: { type: 'object', additionalProperties: false, properties: { text: { type: 'string' } }, required: ['text'] },
             render(_a, v) { return [{ type: 'text', text: String(v?.text ?? '') }]; },
         },
         timeoutMs: 90_000,
-        async execute() {
-            const r = await runCli(['--status'], cfg, 90_000);
+        async execute(_args, exec) {
+            const rt = buildRuntime(hostPolicy(ctx, exec), config);
+            const r = await runCli(['--status'], rt.cfg, 90_000, { capture: 'stdout' });
             if (!r || r.ok === false) return { text: `状态读取失败：${r?.error ?? '未知'}` };
             const t = r.env?.tools ?? {};
             const tools = Object.entries(t).map(([k, v]) => `${k}=${v ? 'ok' : '—'}`).join('  ');
             const lines = [
+                `权限：${r.permission?.text ?? describePermission(rt.permission)}${rt.canWrite ? '' : '（只读：下载与测速会被拒绝）'}`,
+                `数据目录：${rt.cfg.dataDir}${rt.canWrite ? '' : '（只读，不落盘）'}`,
                 `环境：${r.env?.mode} 模式｜代理 ${r.env?.proxy?.alive ? '在' : '不在'}｜平台 ${r.env?.os?.platform}`,
                 `后端：${tools}`,
                 r.baseline ? `基准：${r.baseline.mode} / ${r.baseline.generatedAt} / ${r.baseline.entries} 条` : '基准：未生成（首次下载自动测）',
@@ -266,12 +460,13 @@ function makeStatusTool({ cfg }) {
     };
 }
 
-function makeBaselineTool({ cfg }) {
+function makeBaselineTool({ ctx, config }) {
     return {
         name: BASELINE_TOOL,
         description:
-            '重测下载基准：对每条可用路径 × 每类目标各取样 1 MB，按当前权限模式存档。'
-            + '部署后、换网络、开关代理之后跑一次；平时会自动按 24 小时过期重测。',
+            '重测下载基准：对每条可用路径 × 每类目标各取样 1 MB，按当前传输模式存档。'
+            + '部署后、换网络、开关代理之后跑一次；平时会自动按 24 小时过期重测。'
+            + '测速要写基准文件，所以只读会话会被拒绝；存档位置同样以宿主权限为上限。',
         parameters: {
             type: 'object', additionalProperties: false,
             properties: { mode: { type: 'string', enum: ['auto', 'sandbox', 'full'] } },
@@ -281,19 +476,26 @@ function makeBaselineTool({ cfg }) {
             render(_a, v) { return [{ type: 'text', text: String(v?.text ?? '') }]; },
         },
         timeoutMs: 8 * 60_000,
-        async execute(args) {
+        async execute(args, exec) {
+            const rt = buildRuntime(hostPolicy(ctx, exec), config);
+            if (!rt.canWrite) return { text: rt.refusal };
+
             const cliArgs = ['--baseline'];
-            if (args?.mode && args.mode !== 'auto') cliArgs.push('--mode', String(args.mode));
-            const r = await runCli(cliArgs, cfg, 8 * 60_000);
-            if (!r || r.ok === false) return { text: `基准测量失败：${r?.error ?? '未知'}` };
+            const mode = clampMode(args?.mode, rt.permission);
+            if (mode) cliArgs.push('--mode', mode);
+
+            const r = await runCli(cliArgs, rt.cfg, 8 * 60_000);
+            if (!r || r.ok === false) {
+                return { text: [`基准测量失败：${r?.reason || r?.error || '未知'}`, r?.permission ? `宿主权限：${r.permission}` : ''].filter(Boolean).join('\n') };
+            }
             const rows = Object.entries(r.speeds ?? {}).map(([k, v]) => `  ${k}: ${v.ok ? `${v.kbps} KB/s` : `失败（${v.error ?? '?'}）`}`);
-            return { text: [`基准已更新：${r.mode} 模式 / 代理 ${r.proxy ? '开' : '关'} / ${r.generatedAt}`, ...rows].join('\n') };
+            const where = r.persisted ? `已存档 ${r.path}` : `未存档：${r.persistReason ?? '宿主权限不允许写基准文件'}`;
+            return { text: [`基准已更新：${r.mode} 模式 / 代理 ${r.proxy ? '开' : '关'} / ${r.generatedAt}｜${where}`, ...rows].join('\n') };
         },
     };
 }
 
 export function apply(ctx, config) {
-    const cfg = normalizeConfig(config);
     const log = (level, message) => {
         try { ctx.logger?.(level, `[download-router] ${message}`); } catch { /* noop */ }
     };
@@ -303,11 +505,12 @@ export function apply(ctx, config) {
     } else {
         log('info', `CLI = ${CLI}`);
     }
+    log('info', `权限口径：${describePermission(permissionFor(ctx))}`);
 
     for (const [tool, label] of [
-        [makeDownloadTool({ cfg, log }), DOWNLOAD_TOOL],
-        [makeStatusTool({ cfg }), STATUS_TOOL],
-        [makeBaselineTool({ cfg }), BASELINE_TOOL],
+        [makeDownloadTool({ ctx, config, log }), DOWNLOAD_TOOL],
+        [makeStatusTool({ ctx, config }), STATUS_TOOL],
+        [makeBaselineTool({ ctx, config }), BASELINE_TOOL],
     ]) {
         try {
             const dispose = ctx.tools.register(tool);

@@ -126,16 +126,26 @@ The adapter forwards these to the scheduler (`lib/guard.js` enforces them):
 
 The proxy also defaults to the host's `HTTPS_PROXY`/`HTTP_PROXY`, falling back to the local 7890 only when neither is set; spawned processes inherit the same environment and allowed folders.
 
-### Follows the DSH session's permission mode
+### The host's permission is the ceiling
 
-The adapter reads `DSH_PERMISSION_MODE` from the host:
+The adapter asks the host's `sandboxPolicy` service for the **current session's** policy on every call
+(`resolve({ session })`), falls back to the launch-time `DSH_PERMISSION_MODE`, and treats an unknown
+answer as read-only. The model cannot reach that path: tool arguments, plugin config and CLI flags can
+only narrow it.
 
-| Session mode | Allowed to write | Passed to the core |
+| Session mode | Download | Speed test (writes a baseline) |
 | --- | --- | --- |
-| `workspace-write` (default) | workspace only; a `destDir` outside it is ignored | `mode=sandbox` |
-| `danger-full-access` | configured allow-list (still not arbitrary paths) | `mode=full` |
+| `read-only` | refused: nothing is written, not even a temp file | refused: a baseline is a file |
+| `workspace-write` (default) | workspace only (plus directories the host granted); the data dir moves into the workspace | allowed; the baseline lands inside the workspace too |
+| `danger-full-access` | the configured allow-list (still not arbitrary paths) | allowed; lands in the data dir |
 
-In short: a restricted session never writes outside the workspace, and a full-access session still writes only where you allowed. 
+Three rules:
+
+- **Arguments never escalate.** `dest`, `mode` (asking for `full` in a restricted session is demoted to
+  `sandbox`) and `security.allowedDestRoots` can only be stricter.
+- **Config is not a permission source.** A `permission` block in `config.json` is ignored; permission
+  comes from the host service or the host-injected environment only.
+- **Downloading and measuring share one decision.** Where it may not write, no baseline is stored. 
 
 ## Requirements
 
@@ -148,7 +158,9 @@ In short: a restricted session never writes outside the workspace, and a full-ac
 
 - In a sandbox, curl, PowerShell and BITS do not work (the system TLS stack cannot get credentials). That is a permission limit.
 - Multi-threaded sharding is off by default.
-- The result passes through temporary files, so the data folder must be writable; when it is not, the downloader falls back to the system temp folder.
+- The result passes through temporary files, so the data folder must be writable; a confined session moves
+  that folder into the workspace, and a read-only session is refused instead of quietly using the system
+  temp folder.
 
 ## License
 
