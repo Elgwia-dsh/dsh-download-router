@@ -1,6 +1,6 @@
 {
   "name": "dsh-multiroute-dl",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "type": "module",
   "description": "DSH 适配：把 download-router 的多路径下载调度暴露成 download / download_status / download_baseline 三个工具。内核在 download-router 包里，本包只做参数翻译与结果回传。",
   "keywords": [
@@ -38,7 +38,8 @@
     "multiroute-dl": "^1.0.2"
   },
   "engines": {
-    "node": ">=18"
+    "node": ">=18",
+    "dsh": "^0.3.0-rc.1"
   },
   "dsh": {
     "manifestVersion": 1,

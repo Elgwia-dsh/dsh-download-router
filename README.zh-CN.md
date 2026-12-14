@@ -161,6 +161,7 @@ plugins/
 
 ## 需要什么
 
+- DeepSeek Harness 0.3.0-rc.1 以上（`engines.dsh: ^0.3.0-rc.1`）
 - Node 18 以上
 - `download-router` 这个包（作为依赖装，或者放旁边）
 - 至少一条能用的下载路——Node 自带的就够
