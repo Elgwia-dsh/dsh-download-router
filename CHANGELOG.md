@@ -1,5 +1,23 @@
 # Changelog
 
+## [1.0.5] — 2026-12-15
+
+### Fixed
+
+- **过时的 `security.allowedDestRoots` 不再锁死当前工作区**：`workspace-write` 下，白名单与当前
+  工作区完全不重叠（或全部落在宿主可写根之外）时，工作区根仍然保留；命中的宿主可写根仍按白名单收窄。
+  白名单指向工作区内子目录时照常收窄。
+- **`destDir` 按最终允许根校验**：不在允许根内时退回允许根（工作区可写时 `<工作区>/downloads`，
+  否则第一个允许根），不再出现「落盘目录看着能用、下载时才被 guard 拒」。
+- **诊断信息**：`download_status` 多一行「落盘白名单」，检测到过期白名单或不可用 `destDir` 时输出
+  ⚠ 提示；`download` 的结果也附带同样的提示。
+
+### Changed
+
+- 工具描述把联网装包（pip / npm）纳入流程：先 `download_status`，再用 `download` 把 wheel /
+  安装包 / 仓库下到工作区，最后离线安装（`pip install --no-index --find-links <目录>`），
+  不要在 `ops_bash` 里直接联网 `pip install` / `npm install`。
+
 ## [1.0.4] — 2026-12-14
 
 适配 DSH 0.3.0-rc.1。代码没改，只补了版本声明。

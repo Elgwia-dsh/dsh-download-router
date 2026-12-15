@@ -98,6 +98,55 @@ t('配置里的白名单只能收窄：天花板外的根被丢掉', () => {
     });
 });
 
+t('旧工作区遗留的白名单锁不死当前工作区（全部在天花板外）', () => {
+    withEnv({}, () => {
+        const rt = buildRuntime({ mode: 'workspace-write', workspaceRoot: WS }, {
+            security: { allowedDestRoots: ['C:\\Users\\old\\Downloads', 'C:\\Users\\old\\default-workspace'] },
+        });
+        assert.equal(rt.canWrite, true);
+        assert.deepEqual(rt.cfg.security.allowedDestRoots, [WS]);
+        assert.equal(rt.whitelist.stale, true);
+        assert.match(rt.warnings.join('\n'), /allowedDestRoots/);
+        assert.equal(rt.cfg.destDir, join(WS, 'downloads'));
+    });
+});
+
+t('旧工作区白名单里有一条还在宿主可写根内：工作区根保留，另一条仍收窄', () => {
+    withEnv({}, () => {
+        const extra = 'E:\\extra';
+        const rt = buildRuntime({
+            mode: 'workspace-write', workspaceRoot: WS, additionalWritableRoots: [extra],
+        }, {
+            security: { allowedDestRoots: [extra, 'C:\\Users\\old\\default-workspace'] },
+        });
+        assert.deepEqual(rt.cfg.security.allowedDestRoots, [WS, extra]);
+        assert.equal(rt.whitelist.stale, true);
+        assert.match(rt.warnings.join('\n'), /未覆盖当前工作区/);
+    });
+});
+
+t('白名单命中工作区内的子目录时仍按它收窄，不额外放开工作区根', () => {
+    withEnv({}, () => {
+        const rt = buildRuntime({ mode: 'workspace-write', workspaceRoot: WS }, {
+            security: { allowedDestRoots: [join(WS, '_downloads')] },
+        });
+        assert.deepEqual(rt.cfg.security.allowedDestRoots, [join(WS, '_downloads')]);
+        assert.equal(rt.whitelist.stale, false);
+        assert.equal(rt.cfg.destDir, join(WS, '_downloads'));
+    });
+});
+
+t('destDir 不在白名单收窄后的允许根内 → 退回允许根', () => {
+    withEnv({}, () => {
+        const rt = buildRuntime({ mode: 'workspace-write', workspaceRoot: WS }, {
+            destDir: join(WS, 'other'),
+            security: { allowedDestRoots: [join(WS, '_downloads')] },
+        });
+        assert.equal(rt.cfg.destDir, join(WS, '_downloads'));
+        assert.match(rt.warnings.join('\n'), /destDir/);
+    });
+});
+
 t('数据目录越界时退回工作区内', () => {
     withEnv({}, () => {
         const rt = buildRuntime({ mode: 'workspace-write', workspaceRoot: WS }, {

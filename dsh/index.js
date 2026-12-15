@@ -197,24 +197,57 @@ export function buildRuntime(policy, config) {
     // 配置里的白名单只能收窄：天花板外的根直接丢掉。
     const declared = (c.security?.allowedDestRoots ?? []).filter(Boolean).map(String);
     const narrowed = declared.filter((r) => permission.writableRoots.some((b) => inside(r, b)));
-    const allowed = !canWrite
-        ? []
-        : permission.mode === 'danger-full-access'
-            ? (declared.length
-                ? unique([...declared, ...(c.destDir ? [String(c.destDir)] : [])])
-                : unique([...permission.writableRoots, ...(c.destDir ? [String(c.destDir)] : [])]))
-            : (declared.length ? narrowed : permission.writableRoots);
+    const dropped = declared.filter((r) => !narrowed.includes(r));
+    // 过期白名单：配置的根与当前工作区完全不重叠（常见于换机器/换工作区后沿用旧配置）。
+    // 若照旧只认白名单，workspace-write 下会一个根都不剩、下载全被拒；宿主已经授权
+    // 工作区可写，所以这里保留工作区根，白名单只在它命中的宿主可写根上生效。
+    const staleWhitelist = permission.mode === 'workspace-write'
+        && declared.length > 0
+        && !declared.some((r) => inside(r, workspaceRoot) || inside(workspaceRoot, r));
+    let allowed;
+    if (!canWrite) allowed = [];
+    else if (permission.mode === 'danger-full-access') {
+        allowed = declared.length
+            ? unique([...declared, ...(c.destDir ? [String(c.destDir)] : [])])
+            : unique([...permission.writableRoots, ...(c.destDir ? [String(c.destDir)] : [])]);
+    } else {
+        // workspace-write：宿主可写根是天花板；白名单可收窄，但过期白名单锁不死工作区。
+        allowed = !declared.length
+            ? permission.writableRoots
+            : !narrowed.length
+                ? permission.writableRoots
+                : staleWhitelist
+                    ? unique([workspaceRoot, ...narrowed])
+                    : narrowed;
+    }
+
+    const warnings = [];
+    if (canWrite && permission.mode === 'workspace-write') {
+        if (declared.length && !narrowed.length) {
+            warnings.push(`配置的 security.allowedDestRoots 全部在宿主可写根之外（已忽略：${declared.join('；')}），按宿主可写根处理。`);
+        } else if (staleWhitelist) {
+            warnings.push(`配置的 security.allowedDestRoots 未覆盖当前工作区（${workspaceRoot}），视为旧工作区遗留；工作区根已保留，其余仍按白名单收窄${dropped.length ? `（天花板外已忽略：${dropped.join('；')}）` : ''}。建议清理 profile 里这份过时白名单。`);
+        } else if (dropped.length) {
+            warnings.push(`配置的 security.allowedDestRoots 有根在宿主可写根之外，已忽略：${dropped.join('；')}`);
+        }
+    }
 
     // 传输模式同样跟着天花板：只有宿主本来就是完整权限才允许 full。
     const transportFull = permission.mode === 'danger-full-access';
 
-    // 默认落盘目录：受限会话里落到 <工作区>/downloads。
-    // 不这么做的话，配一个天花板外的 destDir（或干脆没配）第一次下载就被拒。
+    // 默认落盘目录：受限会话里落到允许根内（工作区可写时是 <工作区>/downloads）。
+    // 不这么做的话，配一个天花板外（或已被白名单收窄掉）的 destDir 第一次下载就被拒。
     const configuredDest = c.destDir ? String(c.destDir) : '';
-    const destInside = Boolean(configuredDest) && permission.writableRoots.some((r) => inside(configuredDest, r));
+    const destAllowed = Boolean(configuredDest) && allowed.some((r) => inside(configuredDest, r));
+    const fallbackDest = allowed.some((r) => inside(workspaceRoot, r))
+        ? join(workspaceRoot, 'downloads')
+        : (allowed[0] ?? join(workspaceRoot, 'downloads'));
+    if (canWrite && !transportFull && configuredDest && !destAllowed) {
+        warnings.push(`配置的 destDir（${configuredDest}）不在允许的落盘根内，已改落到 ${fallbackDest}。`);
+    }
     const destDir = !canWrite || transportFull
         ? (configuredDest || undefined)
-        : (configuredDest && destInside ? configuredDest : join(workspaceRoot, 'downloads'));
+        : (configuredDest && destAllowed ? configuredDest : fallbackDest);
 
     const cfg = {
         destDir,
@@ -244,7 +277,12 @@ export function buildRuntime(policy, config) {
         permission,
     };
 
-    return { permission, canWrite, cfg, refusal: canWrite ? '' : refusalText(permission) };
+    return {
+        permission, canWrite, cfg,
+        refusal: canWrite ? '' : refusalText(permission),
+        whitelist: { declared, applied: allowed, dropped, stale: staleWhitelist },
+        warnings,
+    };
 }
 
 export function describePermission(permission) {
@@ -392,7 +430,9 @@ function makeDownloadTool({ ctx, config, log }) {
             + '低于基准 80% 判假 pass 就降级，全级不达标用 ≥ 基准 50% 的最快一条（标记 degraded），'
             + '再不行返回 fallback 让人工下。'
             + '落盘位置以宿主权限为上限：只读会话会直接拒绝，参数不能提权。'
-            + '★ 任何要落盘的下载都先走它，不要自己拼 curl/wget。',
+            + '★ 凡是要联网取文件的都先走它，不要自己拼 curl/wget，也不要在 ops_bash 里直接跑 pip install / npm install 联网装包：'
+            + '先 download_status 看权限与落盘白名单，再用 download 把 wheel / 安装包 / 仓库下到工作区，'
+            + '最后离线安装（pip 用 pip install --no-index --find-links <下载目录>）。',
         parameters: {
             type: 'object',
             additionalProperties: false,
@@ -439,7 +479,8 @@ function makeDownloadTool({ ctx, config, log }) {
 
             const r = await runCli(cliArgs, rt.cfg, budget);
             log?.('info', `download ${url} → ${r.ok ? r.route : 'fallback'} (${r.kbps ?? 0} KB/s)`);
-            return { text: summaryText(r), ok: Boolean(r.ok), path: r.path ?? r.suggestedDest ?? '' };
+            const text = [summaryText(r), ...(rt.warnings ?? []).map((w) => `⚠ ${w}`)].join('\n');
+            return { text, ok: Boolean(r.ok), path: r.path ?? r.suggestedDest ?? '' };
         },
     };
 }
@@ -448,8 +489,9 @@ function makeStatusTool({ ctx, config }) {
     return {
         name: STATUS_TOOL,
         description:
-            '查下载调度器状态：当前权限天花板、代理、各传输后端是否可用、基准速度、路径表。'
-            + '只读会话也能用（不落盘）。排「为什么慢/为什么失败」时先看它。',
+            '查下载调度器状态：当前权限天花板、落盘目录与白名单、代理、各传输后端是否可用、基准速度、路径表。'
+            + '只读会话也能用（不落盘）。开始任何联网下载或装包（pip/npm/模型/仓库）之前先看它；'
+            + '排「为什么慢/为什么失败」时也先看它。',
         parameters: { type: 'object', additionalProperties: false, properties: {} },
         output: {
             schema: { type: 'object', additionalProperties: false, properties: { text: { type: 'string' } }, required: ['text'] },
@@ -465,6 +507,8 @@ function makeStatusTool({ ctx, config }) {
             const lines = [
                 `权限：${r.permission?.text ?? describePermission(rt.permission)}${rt.canWrite ? '' : '（只读：下载与测速会被拒绝）'}`,
                 `落盘目录：${rt.cfg.destDir ?? '（未配置，完整权限下用系统「下载」目录）'}`,
+                `落盘白名单：${rt.whitelist?.applied?.length ? rt.whitelist.applied.join('；') : '无'}`,
+                ...(rt.warnings ?? []).map((w) => `⚠ ${w}`),
                 `数据目录：${rt.cfg.dataDir}${rt.canWrite ? '' : '（只读，不落盘）'}`,
                 `环境：${r.env?.mode} 模式｜代理 ${r.env?.proxy?.alive ? '在' : '不在'}｜平台 ${r.env?.os?.platform}`,
                 `后端：${tools}`,

@@ -126,7 +126,11 @@ The adapter forwards these to the scheduler (`lib/guard.js` enforces them):
 
 - `security.allowedDestRoots` — folders that may receive files. It can only **narrow** what the host
   allows: roots outside the ceiling are dropped, and leaving it unset means "use the host's writable
-  roots". An empty intersection means nothing may be written.
+  roots". In `workspace-write`, a list that does not overlap the current workspace at all (typically a
+  stale profile left over from the old workspace or another machine) is treated as stale: the workspace
+  root is kept, the remaining matching host-granted roots are still narrowed, and `download_status`
+  prints a ⚠ warning. A list pointing inside the workspace still narrows as usual. A `destDir` outside
+  the final allowed roots falls back to an allowed root instead of waiting for the first download to fail.
 - `security.allowPrivateHosts` — defaults to `false`, which refuses `localhost`, private ranges and `169.254/16` (SSRF protection). Turn it on only if you really need to download from a private host.
 
 ```yaml
