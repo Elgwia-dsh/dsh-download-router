@@ -1,5 +1,22 @@
 # Changelog
 
+## [1.1.0] — 2026-12-16
+
+### Added
+
+- **可视化下载面板**：会话头部「ComfyUI 面板」按钮右侧新增「下载面板」触发按钮（order 110），
+  点击打开浮动面板，显示当前/最近下载任务的下载地址、落盘路径、速度、进度（字节数、
+  百分比、阶段、路径/镜像、平均速度、失败原因与降级提示）。新任务出现时自动弹出。
+- **宿主任务表与同源接口** `GET /api/download-router/tasks`：`download` 工具执行期间维护内存任务表，
+  通过内核写入的进度快照（`DL_PROGRESS_FILE`）实时更新，结束后保留最近任务供面板查看。
+- 插件新增客户端半边 `client/client.js`（`dsh.client` 声明 + `./client` 导出）与离线自检 `test-client.mjs`。
+- 内核 `download-router` 1.0.3：可选进度上报 `lib/progress.js`（`DL_PROGRESS_FILE`），包含阶段、字节、
+  总大小、速度与文件大小监视；未设置环境变量时零行为变化。
+
+### Notes
+
+- 客户端半边需要重启一次 DSH 宿主才能加载（宿主的 client-modules 对非客户端包有启动期负面缓存）。
+
 ## [1.0.5] — 2026-12-15
 
 ### Fixed

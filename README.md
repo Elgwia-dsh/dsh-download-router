@@ -24,6 +24,26 @@ This repository is the **DSH plugin**. The downloader itself lives in the `downl
 
 `download` also takes `special`: `ytdlp` for video pages, `git` for repositories.
 
+## Download panel
+
+In the session header, right of the "ComfyUI 面板" button, there is a "下载面板" button.
+Opening it shows a floating panel with current and recent download tasks, each listing:
+
+- the download URL and destination path
+- current speed, downloaded / total bytes and percentage (indeterminate bar when total is unknown)
+- phase (probing / measuring baseline / downloading / verifying) and route (with mirror tag)
+- final size, average speed, failure reason or degraded-download warning
+
+When a new download starts the panel opens automatically. The host keeps tasks in memory and the
+client polls the same-origin endpoint `GET /api/download-router/tasks`. Drag the panel header to
+move it; the `⟲` button resets the position.
+
+Progress is optional kernel reporting: the plugin sets `DL_PROGRESS_FILE`, and the scheduler writes
+phase, bytes, total and instantaneous speed into a temporary JSON snapshot that is removed when the
+download ends. Without that environment variable the kernel behaves exactly as before. Because the
+client half is new, DSH caches the "not a client package" verdict at startup — **restart the DSH host
+once after upgrading** to see the button.
+
 ## How it works
 
 ```

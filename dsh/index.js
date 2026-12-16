@@ -19,7 +19,8 @@
  */
 import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, unlinkSync, mkdirSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { homedir } from 'node:os';
+import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 
@@ -63,6 +64,140 @@ function resolveCli() {
 }
 
 const CLI = resolveCli();
+
+/* ───────────────────────── 下载任务 ───────────────────────── */
+
+export function fileNameFromUrl(url) {
+    try {
+        const u = new URL(url);
+        const name = decodeURIComponent(basename(u.pathname));
+        if (name && name !== '/' && name !== '.') return name;
+    } catch { /* noop */ }
+    return 'download.bin';
+}
+
+/**
+ * 内存里的下载任务表：记录正在下载/刚完成的任务，供面板轮询。
+ * 纯逻辑、可单测；`now` 可注入。
+ */
+export function createTaskRegistry({ now = () => Date.now(), maxTasks = 30 } = {}) {
+    const map = new Map();
+    let seq = 0;
+    const snap = (t) => ({ ...t });
+
+    const prune = () => {
+        while (map.size > maxTasks) {
+            const victim = [...map.values()].find((t) => t.state !== 'running');
+            if (!victim) break;
+            map.delete(victim.id);
+        }
+    };
+
+    const patch = (id, update = {}) => {
+        const t = map.get(id);
+        if (!t) return null;
+        if (typeof update.phase === 'string' && update.phase) t.phase = update.phase;
+        if (typeof update.detail === 'string') t.detail = update.detail;
+        if (typeof update.dest === 'string' && update.dest) t.dest = update.dest;
+        if (typeof update.route === 'string' && update.route) t.route = update.route;
+        if (typeof update.via === 'string') t.via = update.via;
+        if (typeof update.error === 'string') t.error = update.error;
+        if (typeof update.state === 'string' && update.state) t.state = update.state;
+        if (typeof update.degraded === 'boolean') t.degraded = update.degraded;
+        for (const key of ['bytes', 'total', 'kbps']) {
+            if (update[key] === undefined) continue;
+            const n = Number(update[key]);
+            if (Number.isFinite(n)) t[key] = Math.max(0, n);
+        }
+        t.updatedAt = now();
+        return snap(t);
+    };
+
+    const finish = (id, update = {}) => {
+        const t = map.get(id);
+        if (!t) return null;
+        const at = now();
+        const ok = update.ok !== false;
+        patch(id, update);
+        t.state = ok ? 'done' : 'failed';
+        t.ok = ok;
+        t.phase = ok ? 'done' : 'failed';
+        t.finishedAt = at;
+        t.updatedAt = at;
+        if (Number.isFinite(Number(update.bytes))) {
+            t.bytes = Math.max(0, Number(update.bytes));
+        }
+        if (ok) t.total = Number.isFinite(Number(t.bytes)) ? t.bytes : t.total;
+        if (Number.isFinite(Number(update.kbps))) t.kbps = Math.max(0, Number(update.kbps));
+        if (Number.isFinite(Number(update.ms))) t.ms = Math.max(0, Number(update.ms));
+        if (typeof update.path === 'string' && update.path) t.dest = update.path;
+        if (typeof update.error === 'string') t.error = update.error;
+        prune();
+        return snap(t);
+    };
+
+    return {
+        create(input = {}) {
+            const at = now();
+            const id = input.id || `dl-${at.toString(36)}-${(++seq).toString(36)}`;
+            const task = {
+                id,
+                url: String(input.url ?? ''),
+                dest: String(input.dest ?? ''),
+                state: 'running',
+                ok: null,
+                phase: 'preparing',
+                detail: '',
+                route: '',
+                via: '',
+                bytes: 0,
+                total: 0,
+                kbps: 0,
+                startedAt: at,
+                updatedAt: at,
+                finishedAt: null,
+                error: '',
+                sessionId: input.sessionId ?? null,
+                degraded: false,
+                ms: null,
+            };
+            map.set(id, task);
+            prune();
+            return snap(task);
+        },
+        patch,
+        finish,
+        get(id) { const t = map.get(id); return t ? snap(t) : null; },
+        list() { return [...map.values()].map(snap); },
+        activeCount() { return [...map.values()].filter((t) => t.state === 'running').length; },
+        clearFinished() { for (const [id, t] of map) if (t.state !== 'running') map.delete(id); },
+    };
+}
+
+function previewDest(args, cfg) {
+    const url = String(args?.url ?? '');
+    if (args?.dest) return String(args.dest);
+    const base = cfg?.destDir || join(homedir(), 'Downloads');
+    return join(base, fileNameFromUrl(url));
+}
+
+function sameOrigin(request) {
+    const origin = request?.headers?.origin;
+    const host = request?.headers?.host;
+    if (origin === undefined) return true;
+    if (host === undefined) return false;
+    try { return new URL(origin).host === host; } catch { return false; }
+}
+
+function sendJson(response, status, body) {
+    const payload = JSON.stringify(body);
+    response.writeHead(status, {
+        'content-type': 'application/json; charset=utf-8',
+        'cache-control': 'no-store',
+        'content-length': Buffer.byteLength(payload),
+    });
+    response.end(payload);
+}
 
 /* ───────────────────────── 权限天花板 ───────────────────────── */
 
@@ -315,7 +450,7 @@ export function clampMode(requested, permission) {
  *   file   —— 配置与结果都走临时文件（下载/测速本来就要落盘）。
  *   stdout —— 配置走 DL_CONFIG_JSON、结果走 stdout，一个临时文件都不建（只读也能查状态）。
  */
-function runCli(args, cfg, timeoutMs, { capture = 'file' } = {}) {
+function runCli(args, cfg, timeoutMs, { capture = 'file', extraEnv } = {}) {
     return new Promise((resolvePromise) => {
         if (!CLI) {
             return resolvePromise({
@@ -332,6 +467,7 @@ function runCli(args, cfg, timeoutMs, { capture = 'file' } = {}) {
             // permission 一律忽略（配置文件谁都能改，不能当权限来源）。
             DL_HOST_MODE: cfg.permission?.mode ?? 'read-only',
             DL_HOST_ROOTS: (cfg.permission?.writableRoots ?? []).join(';'),
+            ...(extraEnv && typeof extraEnv === 'object' ? extraEnv : {}),
         };
         let resultFile = null;
         let cleanup = () => {};
@@ -420,7 +556,12 @@ function summaryText(r) {
     return lines.join('\n');
 }
 
-function makeDownloadTool({ ctx, config, log }) {
+function sessionIdOf(exec) {
+    const id = exec?.agent?.session?.id ?? exec?.agent?.id;
+    return typeof id === 'string' && id ? id : null;
+}
+
+function makeDownloadTool({ ctx, config, log, tasks }) {
     return {
         name: DOWNLOAD_TOOL,
         description:
@@ -467,6 +608,44 @@ function makeDownloadTool({ ctx, config, log }) {
                 return { text: rt.refusal, ok: false, path: '' };
             }
 
+            const task = tasks?.create?.({
+                url,
+                dest: previewDest(args, rt.cfg),
+                sessionId: sessionIdOf(exec),
+            });
+            let progressFile = '';
+            let pollTimer = null;
+            if (task) {
+                try {
+                    progressFile = join(rt.cfg.dataDir, 'tmp', `progress-${task.id}.json`);
+                    mkdirSync(dirname(progressFile), { recursive: true });
+                } catch { progressFile = ''; }
+            }
+            const pollProgress = () => {
+                if (!task || !progressFile) return;
+                let p = null;
+                try { p = JSON.parse(readFileSync(progressFile, 'utf8')); } catch { return; }
+                if (!p || typeof p !== 'object') return;
+                const update = {};
+                if (typeof p.phase === 'string') update.phase = p.phase;
+                if (typeof p.detail === 'string') update.detail = p.detail;
+                if (typeof p.dest === 'string' && p.dest) update.dest = p.dest;
+                if (typeof p.route === 'string' && p.route) update.route = p.route;
+                if (typeof p.via === 'string') update.via = p.via;
+                if (typeof p.error === 'string') update.error = p.error;
+                if (typeof p.degraded === 'boolean') update.degraded = p.degraded;
+                for (const key of ['bytes', 'total', 'kbps']) {
+                    if (p[key] === undefined) continue;
+                    const n = Number(p[key]);
+                    if (Number.isFinite(n)) update[key] = n;
+                }
+                tasks.patch(task.id, update);
+            };
+            if (task && progressFile) {
+                pollTimer = setInterval(pollProgress, 200);
+                if (typeof pollTimer.unref === 'function') pollTimer.unref();
+            }
+
             const budget = Number(args?.timeoutMs ?? rt.cfg.timeoutMs) + 90_000;
             const cliArgs = [url];
             if (args?.dest) cliArgs.push('--dest', String(args.dest));
@@ -477,7 +656,34 @@ function makeDownloadTool({ ctx, config, log }) {
             if (args?.special) cliArgs.push('--special', String(args.special));
             if (args?.refreshBaseline) cliArgs.push('--refresh');
 
-            const r = await runCli(cliArgs, rt.cfg, budget);
+            const r = await runCli(cliArgs, rt.cfg, budget, {
+                extraEnv: progressFile ? { DL_PROGRESS_FILE: progressFile } : undefined,
+            });
+            if (pollTimer) clearInterval(pollTimer);
+            pollProgress();
+            if (progressFile) { try { unlinkSync(progressFile); } catch { /* noop */ } }
+            if (task) {
+                if (r.ok) {
+                    tasks.finish(task.id, {
+                        ok: true,
+                        path: r.path ?? task.dest,
+                        bytes: r.bytes,
+                        total: r.bytes,
+                        kbps: r.kbps,
+                        route: r.route,
+                        via: r.via,
+                        ms: r.ms,
+                        degraded: r.degraded,
+                    });
+                } else {
+                    tasks.finish(task.id, {
+                        ok: false,
+                        error: r.reason || r.error || (r.timedOut ? '下载超时' : '未知原因'),
+                        path: r.suggestedDest,
+                        kbps: 0,
+                    });
+                }
+            }
             log?.('info', `download ${url} → ${r.ok ? r.route : 'fallback'} (${r.kbps ?? 0} KB/s)`);
             const text = [summaryText(r), ...(rt.warnings ?? []).map((w) => `⚠ ${w}`)].join('\n');
             return { text, ok: Boolean(r.ok), path: r.path ?? r.suggestedDest ?? '' };
@@ -560,6 +766,54 @@ function makeBaselineTool({ ctx, config }) {
     };
 }
 
+function mountTaskRoutes(ctx, tasks, log) {
+    try {
+        ctx.inject(['webServer'], (webCtx) => {
+            const webServer = webCtx.get?.('webServer') ?? webCtx.webServer;
+            if (!webServer || typeof webServer.register !== 'function') {
+                log?.('warn', '这个 profile 没有 webServer：下载面板不可用（工具不受影响）');
+                return;
+            }
+            const rejected = (request, response) => {
+                const connection = webCtx.get?.('connection') ?? webCtx.connection;
+                const rejection = connection?.requestRejection?.(request);
+                if (rejection === undefined) return false;
+                response.statusCode = rejection;
+                response.end();
+                return true;
+            };
+            const dispose = webServer.register({
+                kind: 'exact',
+                path: '/api/download-router/tasks',
+                handler: (request, response) => {
+                    if (rejected(request, response)) return;
+                    const method = String(request.method ?? 'GET').toUpperCase();
+                    if (method !== 'GET' && method !== 'HEAD') {
+                        sendJson(response, 405, { ok: false, error: 'GET only' });
+                        return;
+                    }
+                    if (!sameOrigin(request)) {
+                        sendJson(response, 403, { ok: false, error: '仅接受同源请求' });
+                        return;
+                    }
+                    sendJson(response, 200, {
+                        ok: true,
+                        tasks: tasks.list(),
+                        active: tasks.activeCount(),
+                        now: Date.now(),
+                    });
+                },
+            });
+            if (typeof webCtx.effect === 'function' && typeof dispose === 'function') {
+                webCtx.effect(() => dispose, 'dsh-download-router: tasks route');
+            }
+            log?.('info', '下载任务端点已注册（/api/download-router/tasks）');
+        });
+    } catch (e) {
+        log?.('warn', `tasks route registration failed — ${e?.message ?? e}`);
+    }
+}
+
 export function apply(ctx, config) {
     const log = (level, message) => {
         try { ctx.logger?.(level, `[download-router] ${message}`); } catch { /* noop */ }
@@ -572,8 +826,10 @@ export function apply(ctx, config) {
     }
     log('info', `权限口径：${describePermission(permissionFor(ctx))}`);
 
+    const tasks = createTaskRegistry();
+
     for (const [tool, label] of [
-        [makeDownloadTool({ ctx, config, log }), DOWNLOAD_TOOL],
+        [makeDownloadTool({ ctx, config, log, tasks }), DOWNLOAD_TOOL],
         [makeStatusTool({ ctx, config }), STATUS_TOOL],
         [makeBaselineTool({ ctx, config }), BASELINE_TOOL],
     ]) {
@@ -585,4 +841,6 @@ export function apply(ctx, config) {
             log('warn', `${label} registration failed — ${e?.message ?? e}`);
         }
     }
+
+    mountTaskRoutes(ctx, tasks, log);
 }

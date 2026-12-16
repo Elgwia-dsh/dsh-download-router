@@ -9,6 +9,7 @@ import assert from 'node:assert';
 import { join } from 'node:path';
 import {
     buildRuntime, permissionFromPolicy, permissionFromEnv, clampMode, describePermission, MODES,
+    createTaskRegistry, fileNameFromUrl,
 } from './dsh/index.js';
 
 let pass = 0;
@@ -250,5 +251,49 @@ t('权限描述可读', () => {
     assert.match(text, /D:\\dsh工作区/);
 });
 
-console.log(`\n${pass} passed, ${fail} failed`);
+t('fileNameFromUrl 从 URL 取文件名', () => {
+    assert.equal(fileNameFromUrl('https://example.com/a/b.zip?x=1'), 'b.zip');
+    assert.equal(fileNameFromUrl('https://example.com/'), 'download.bin');
+    assert.equal(fileNameFromUrl('not a url'), 'download.bin');
+});
+
+t('任务注册表：创建、进度更新、完成', () => {
+    let now = 1000;
+    const tasks = createTaskRegistry({ now: () => now });
+    const task = tasks.create({ url: 'https://example.com/a.bin', dest: 'D:/x/a.bin' });
+    assert.equal(task.state, 'running');
+    assert.equal(task.phase, 'preparing');
+    now = 2000;
+    const patched = tasks.patch(task.id, { phase: 'downloading', bytes: 512, total: 1024, kbps: 64, route: 'node-proxy' });
+    assert.equal(patched.phase, 'downloading');
+    assert.equal(patched.bytes, 512);
+    assert.equal(patched.kbps, 64);
+    assert.equal(tasks.activeCount(), 1);
+    now = 3000;
+    const done = tasks.finish(task.id, { ok: true, path: 'D:/x/a.bin', bytes: 1024, kbps: 50, ms: 2000, route: 'node-proxy' });
+    assert.equal(done.state, 'done');
+    assert.equal(done.ok, true);
+    assert.equal(done.total, 1024);
+    assert.equal(done.finishedAt, 3000);
+    assert.equal(tasks.activeCount(), 0);
+    assert.equal(tasks.list().length, 1);
+});
+
+t('任务注册表：失败与修剪旧任务', () => {
+    let now = 1000;
+    const tasks = createTaskRegistry({ now: () => now, maxTasks: 2 });
+    const a = tasks.create({ url: 'https://example.com/a.bin' });
+    now = 2000;
+    tasks.finish(a.id, { ok: false, error: 'boom' });
+    assert.equal(tasks.get(a.id).state, 'failed');
+    assert.equal(tasks.get(a.id).error, 'boom');
+    now = 3000;
+    tasks.create({ url: 'https://example.com/b.bin' });
+    now = 4000;
+    tasks.create({ url: 'https://example.com/c.bin' });
+    assert.equal(tasks.list().length, 2);
+    assert.equal(tasks.get(a.id), null);
+});
+
+console.log(`${pass} passed, ${fail} failed`);
 process.exitCode = fail ? 1 : 0;

@@ -1,8 +1,8 @@
 {
   "name": "dsh-multiroute-dl",
-  "version": "1.0.5",
+  "version": "1.1.0",
   "type": "module",
-  "description": "DSH 适配：把 download-router 的多路径下载调度暴露成 download / download_status / download_baseline 三个工具。内核在 download-router 包里，本包只做参数翻译与结果回传。",
+  "description": "DSH 适配：把 download-router 的多路径下载调度暴露成 download / download_status / download_baseline 三个工具，并在会话头部提供实时下载任务面板（地址、路径、速度、进度）。内核在 download-router 包里，本包只做参数翻译与结果回传。",
   "keywords": [
     "deepseek",
     "harness",
@@ -24,10 +24,12 @@
   "main": "dsh/index.js",
   "exports": {
     ".": "./dsh/index.js",
+    "./client": "./client/client.js",
     "./package.json": "./package.json"
   },
   "files": [
     "dsh",
+    "client",
     "cordis.patch.yml",
     "README.md",
     "README.zh-CN.md",
@@ -45,9 +47,17 @@
     "manifestVersion": 1,
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-conversation"
+      ]
     }
   },
   "scripts": {
-    "test": "node test.mjs"
+    "test": "node test.mjs && node test-client.mjs"
   }
 }
