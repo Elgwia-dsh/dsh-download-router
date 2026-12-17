@@ -50,6 +50,18 @@
       },
       "versions": [
         {
+          "version": "1.1.1",
+          "publishTimestamp": 1797485163,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/Elgwia-dsh/dsh-download-router",
+            "commit": "51eb8c9ebc98daff7a99e2a989103d04b7e1ced4"
+          },
+          "engines": {
+            "dsh": "^0.3.0-rc.1"
+          }
+        },
+        {
           "version": "1.1.0",
           "publishTimestamp": 1797416616,
           "source": {
