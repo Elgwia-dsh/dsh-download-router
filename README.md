@@ -36,7 +36,8 @@ Opening it shows a floating panel with current and recent download tasks, each l
 
 When a new download starts the panel opens automatically. The host keeps tasks in memory and the
 client polls the same-origin endpoint `GET /api/download-router/tasks`. Drag the panel header to
-move it; the `⟲` button resets the position.
+move it; the `⟲` button resets the position. By default the panel anchors right below the
+“下载面板” button in the session header (both fullscreen and windowed).
 
 Progress is optional kernel reporting: the plugin sets `DL_PROGRESS_FILE`, and the scheduler writes
 phase, bytes, total and instantaneous speed into a temporary JSON snapshot that is removed when the

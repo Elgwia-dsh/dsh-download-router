@@ -89,7 +89,7 @@ window.__ModuleLoader__.load({
     /* ───────────────────────── 共享状态 ───────────────────────── */
 
     const listeners = new Set();
-    let state = { open: false, tasks: [], active: 0, error: '', fetchedAt: 0 };
+    let state = { open: false, tasks: [], active: 0, error: '', fetchedAt: 0, anchor: null };
     const seenRunning = new Set();
 
     const setState = (patch) => {
@@ -262,13 +262,34 @@ window.__ModuleLoader__.load({
     function Panel() {
       const snap = useStore();
       const drag = useDrag();
+      const [, setTick] = useState(0);
+      useEffect(() => {
+        const onResize = () => setTick((n) => n + 1);
+        window.addEventListener('resize', onResize);
+        return () => window.removeEventListener('resize', onResize);
+      }, []);
       if (!snap.open) return null;
       const running = snap.tasks.filter((t) => t && t.state === 'running');
       const finished = snap.tasks
         .filter((t) => t && t.state !== 'running')
         .sort((a, b) => (Number(b.finishedAt) || Number(b.updatedAt) || 0) - (Number(a.finishedAt) || Number(a.updatedAt) || 0));
       const all = [...running, ...finished];
-      const style = drag.geom ? { left: `${drag.geom.x}px`, top: `${drag.geom.y}px`, right: 'auto' } : undefined;
+      // 无论全屏还是窗口模式，面板都贴在触发按钮下方；拖动后以手动位置为准。
+      let style;
+      if (drag.geom) {
+        style = { left: `${drag.geom.x}px`, top: `${drag.geom.y}px`, right: 'auto' };
+      } else if (snap.anchor) {
+        const width = Math.min(400, Math.max(260, window.innerWidth - 16));
+        const left = Math.max(8, Math.min(snap.anchor.left, Math.max(8, window.innerWidth - width - 8)));
+        const top = Math.max(8, Math.min(window.innerHeight - 60, snap.anchor.bottom + 6));
+        style = {
+          left: `${left}px`,
+          top: `${top}px`,
+          right: 'auto',
+          width: `${width}px`,
+          maxHeight: `calc(100vh - ${top + 12}px)`,
+        };
+      }
 
       return h('div', { className: 'dlr-panel', style, role: 'dialog', 'aria-label': tr('panelTitle') },
         h('div', { className: 'dlr-panel-head', ...drag.handlers, title: tr('panelTitle') },
@@ -294,14 +315,39 @@ window.__ModuleLoader__.load({
 
     function Trigger() {
       const snap = useStore();
+      const buttonRef = useRef(null);
+      const measure = () => {
+        const el = buttonRef.current;
+        if (!el || typeof el.getBoundingClientRect !== 'function') return;
+        const rect = el.getBoundingClientRect();
+        const next = {
+          left: Math.round(rect.left),
+          top: Math.round(rect.top),
+          bottom: Math.round(rect.bottom),
+          right: Math.round(rect.right),
+          width: Math.round(rect.width),
+          height: Math.round(rect.height),
+        };
+        const prev = state.anchor;
+        if (prev && prev.left === next.left && prev.top === next.top
+          && prev.bottom === next.bottom && prev.right === next.right) return;
+        setState({ anchor: next });
+      };
+      useEffect(() => {
+        measure();
+        window.addEventListener('resize', measure);
+        return () => window.removeEventListener('resize', measure);
+      }, []);
       const active = snap.tasks.filter((t) => t && t.state === 'running').length;
       return h('button', {
+        ref: buttonRef,
         className: 'dlr-trigger',
         type: 'button',
         title: tr('panelTitle'),
         'aria-label': tr('panelTitle'),
         'aria-pressed': Boolean(snap.open),
         onClick: () => {
+          measure();
           const opening = !state.open;
           setState({ open: opening });
           if (opening) pollImpl();
@@ -329,7 +375,7 @@ window.__ModuleLoader__.load({
   font-size: 11px; line-height: 16px; text-align: center; font-weight: 600;
 }
 .dlr-panel {
-  position: fixed; top: var(--dlr-panel-top, 9%); right: var(--dlr-panel-right, calc(1.5% + 420px));
+  position: fixed; top: var(--dlr-panel-top, 9%); right: var(--dlr-panel-right, 1.5%);
   width: var(--dlr-panel-width, 400px); max-width: min(92vw, 560px);
   max-height: 78vh; z-index: 901;
   display: flex; flex-direction: column;
@@ -337,7 +383,6 @@ window.__ModuleLoader__.load({
   border-radius: 14px; box-shadow: 0 12px 40px rgba(0, 0, 0, 0.28), 0 2px 8px rgba(0, 0, 0, 0.12);
   color: var(--dsw-alias-label-primary); overflow: hidden; user-select: text;
 }
-@media (max-width: 1000px) { .dlr-panel { right: var(--dlr-panel-right, 1.5%); } }
 .dlr-panel-head {
   display: flex; align-items: center; justify-content: space-between; gap: 8px;
   padding: 10px 12px; border-bottom: 1px solid var(--dsw-alias-border-l1);
