@@ -58,6 +58,6 @@
     }
   },
   "scripts": {
-    "test": "node test.mjs && node test-client.mjs && node test-contract.mjs"
+    "test": "node test.mjs && node test-client.mjs && node test-contract.mjs && node test-tasks.mjs"
   }
 }

@@ -13,6 +13,7 @@ import {
     buildRuntime, permissionFromPolicy, permissionFromEnv, clampMode, describePermission, MODES,
     createTaskRegistry, fileNameFromUrl, apply, PROBE_TOOL,
     readTaskHistory, writeTaskHistory, taskHistoryCandidates, formatProbeText,
+  CANCEL_TOOL,
 } from './dsh/index.js';
 
 let pass = 0;
@@ -388,8 +389,9 @@ t('apply 注册四个工具（含 download_probe）', () => {
             effect() { /* noop */ },
         };
         apply(ctx, {});
-        assert.deepEqual(names, ['download', 'download_status', 'download_baseline', PROBE_TOOL]);
+        assert.deepEqual(names, ['download', 'download_cancel', 'download_status', 'download_baseline', PROBE_TOOL]);
         assert.equal(PROBE_TOOL, 'download_probe');
+        assert.equal(CANCEL_TOOL, 'download_cancel');
     });
 });
 

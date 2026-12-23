@@ -21,7 +21,7 @@ import { spawn } from 'node:child_process';
 import { existsSync, readFileSync, unlinkSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -38,6 +38,7 @@ export const DOWNLOAD_TOOL = 'download';
 export const STATUS_TOOL = 'download_status';
 export const BASELINE_TOOL = 'download_baseline';
 export const PROBE_TOOL = 'download_probe';
+export const CANCEL_TOOL = 'download_cancel';
 
 export const MODES = Object.freeze(['read-only', 'workspace-write', 'danger-full-access']);
 
@@ -65,6 +66,47 @@ function resolveCli() {
 }
 
 const CLI = resolveCli();
+
+/* ───────────────────────── Phase 1 任务服务桥接 ───────────────────────── */
+
+const TASK_MODULE_CACHE = { promise: null };
+async function loadTaskModules() {
+    if (!CLI) throw new Error('找不到 download-router 的 CLI（无法加载 Phase 1 TaskService）');
+    if (!TASK_MODULE_CACHE.promise) {
+        TASK_MODULE_CACHE.promise = (async () => {
+            const root = dirname(dirname(CLI));
+            const servicePath = join(root, 'lib', 'task', 'service.js');
+            const storePath = join(root, 'lib', 'task', 'file-task-store.js');
+            if (!existsSync(servicePath) || !existsSync(storePath)) {
+                throw new Error('内核缺少 Phase 1 TaskService/FileTaskStore（请更新 download-router 内核）');
+            }
+            const serviceMod = await import(pathToFileURL(servicePath).href);
+            const storeMod = await import(pathToFileURL(storePath).href);
+            return { ...serviceMod, ...storeMod };
+        })();
+    }
+    return await TASK_MODULE_CACHE.promise;
+}
+const TASK_SERVICES = new Map();
+async function getTaskService(cfg) {
+    const mods = await loadTaskModules();
+    let svc = TASK_SERVICES.get(cfg.dataDir);
+    if (!svc) {
+        svc = mods.createTaskService({ dataDir: cfg.dataDir });
+        TASK_SERVICES.set(cfg.dataDir, svc);
+        try { await svc.resumePending(); } catch { /* 恢复失败不阻断新任务 */ }
+    }
+    return svc;
+}
+async function getTaskStore(cfg, { readOnly = false } = {}) {
+    const mods = await loadTaskModules();
+    if (!readOnly) return (await getTaskService(cfg)).store;
+    return mods.createFileTaskStore({ dataDir: cfg.dataDir, readOnly: true });
+}
+function taskSessionId(exec) {
+    const id = exec?.agent?.session?.id ?? exec?.agent?.id;
+    return typeof id === 'string' && id ? id : 'local-session';
+}
 
 /* ───────────────────────── 下载任务 ───────────────────────── */
 
@@ -496,6 +538,7 @@ export function buildRuntime(policy, config) {
         ...(c.floorRatio ? { floorRatio: Number(c.floorRatio) } : {}),
         ...(c.baselineTtlHours ? { baselineTtlHours: Number(c.baselineTtlHours) } : {}),
         ...(c.cookies ? { cookies: String(c.cookies) } : {}),
+        ...(c.prediction && typeof c.prediction === 'object' ? { prediction: c.prediction } : {}),
         permission,
     };
 
@@ -672,138 +715,198 @@ function sessionIdOf(exec) {
     return typeof id === 'string' && id ? id : null;
 }
 
+const TERMINAL_TASK_STATES = new Set(['completed', 'failed', 'canceled']);
+const PANEL_WATCHERS = new Map();
+function panelSync(tasks, r, { url = '', exec } = {}) {
+    if (!tasks || !r?.task_id) return;
+    const rec = r.task || {};
+    let t = tasks.get(r.task_id);
+    if (!t) t = tasks.create({ id: r.task_id, url: rec.request?.url || url, dest: rec.params?.destCanonical || r.path || previewDest({ url }, { destDir: '' }), sessionId: taskSessionId(exec) });
+    if (!t) return;
+    const p = rec.progress || {};
+    const update = {};
+    for (const key of ['phase', 'detail', 'route', 'via', 'degraded']) if (p[key] !== undefined) update[key] = p[key];
+    const dest = p.dest || rec.result?.path || rec.params?.destCanonical;
+    if (typeof dest === 'string' && dest) update.dest = dest;
+    for (const key of ['bytes', 'total', 'kbps', 'ms']) if (p[key] !== undefined) update[key] = p[key];
+    if (rec.result) {
+        if (rec.result.route) update.route = rec.result.route;
+        if (rec.result.via !== undefined) update.via = rec.result.via;
+        if (rec.result.degraded !== undefined) update.degraded = rec.result.degraded;
+        if (rec.result.ms !== undefined) update.ms = rec.result.ms;
+    }
+    if (rec.error?.message) update.error = rec.error.message;
+    tasks.patch(r.task_id, update);
+    if (rec.state === 'completed') {
+        tasks.finish(r.task_id, { ok: rec.result?.ok !== false, path: rec.result?.path || dest || '', bytes: rec.result?.bytes ?? p.bytes, kbps: p.kbps, route: rec.result?.route || p.route, via: rec.result?.via || p.via, ms: rec.result?.ms ?? p.ms, degraded: rec.result?.degraded ?? p.degraded });
+    } else if (rec.state === 'failed' || rec.state === 'canceled') {
+        tasks.finish(r.task_id, { ok: false, error: rec.error?.message || (rec.state === 'canceled' ? '任务已取消' : '下载失败'), path: rec.result?.path || rec.params?.destCanonical || '', kbps: 0 });
+    } else {
+        tasks.patch(r.task_id, { state: 'running', phase: p.phase || 'preparing' });
+    }
+}
+function persistPanel(tasks, dataDir) {
+    if (!tasks || !dataDir) return;
+    try { writeTaskHistory(join(dataDir, 'tasks.json'), tasks.list()); } catch { /* 历史面板持久化失败不影响权威 TaskStore */ }
+}
+function watchPanelTask(tasks, svc, dataDir, taskId) {
+    if (!tasks || !taskId || PANEL_WATCHERS.has(taskId)) return;
+    const timer = setInterval(async () => {
+        try {
+            const rec = await svc.store.get(taskId);
+            if (rec) {
+                panelSync(tasks, { task_id: taskId, task: rec, path: rec.result?.path || rec.params?.destCanonical || '', bytes: rec.result?.bytes, sha256: rec.result?.sha256 || rec.verification?.actual, verified: rec.result?.verified === true, route: rec.result?.route }, { url: rec.request?.url });
+                persistPanel(tasks, dataDir);
+            }
+            if (!rec || TERMINAL_TASK_STATES.has(rec.state)) { clearInterval(timer); PANEL_WATCHERS.delete(taskId); }
+        } catch { /* 临时锁竞争下次轮询再试 */ }
+    }, 350);
+    if (typeof timer.unref === 'function') timer.unref();
+    PANEL_WATCHERS.set(taskId, timer);
+}
+function taskSummaryText(r, warnings = []) {
+    const lines = [];
+    if (r.ok && r.status === 'completed') {
+        lines.push(`下载完成：${r.path || ''}`);
+        lines.push(`任务 ${r.task_id}｜线路 ${r.route || '未知'}｜${r.bytes ?? 0} 字节${r.verified ? '｜SHA256 已验证' : ''}`);
+    } else if (r.ok && r.accepted) {
+        lines.push(`已受理下载任务 ${r.task_id}（${r.state || r.status}）：后台执行，等待预算到期或策略选择后台不会取消任务。`);
+        lines.push(`可用 download_status(task_id="${r.task_id}") 查询进度与结果；不要重复提交同一任务。`);
+    } else if (r.ok && r.reused) {
+        lines.push(`复用已有任务 ${r.task_id}（${r.state || r.status}）${r.path ? '：' + r.path : ''}`);
+    } else {
+        lines.push(`下载未完成${r.code ? '：' + r.code : ''}${r.error ? ' — ' + r.error : ''}`);
+        if (r.task_id) lines.push(`任务 ${r.task_id}（${r.state || r.status || '未创建'}）${r.path ? '｜目标 ' + r.path : ''}`);
+        if (r.code === 'CHECKSUM_MISMATCH') lines.push('实际摘要与预期不符，任务失败且未保留不完整产物。');
+        if (r.code === 'DESTINATION_EXISTS') lines.push('目标已存在；默认不覆盖。请换路径或先处理既有文件。');
+    }
+    for (const w of warnings) lines.push(`⚠ ${w}`);
+    return lines.join('\n');
+}
 function makeDownloadTool({ ctx, config, log, tasks }) {
-    const persistTasks = (dataDir) => {
-        if (!tasks || !dataDir) return;
-        try { writeTaskHistory(join(dataDir, 'tasks.json'), tasks.list()); } catch { /* 持久化失败不影响下载 */ }
+    const outputProps = {
+        text: { type: 'string' }, ok: { type: 'boolean' }, path: { type: 'string' },
+        task_id: { type: 'string' }, status: { type: 'string' }, accepted: { type: 'boolean' }, reused: { type: 'boolean' },
+        execution_mode: { type: 'string' }, wait_decision: { type: 'string' }, wait_reason: { type: 'string' },
+        effective_wait_budget_ms: { type: 'number' }, error_code: { type: 'string' }, error: { type: 'string' },
+        bytes: { type: 'number' }, sha256: { type: 'string' }, verified: { type: 'boolean' }, reverified: { type: 'boolean' }, route: { type: 'string' },
     };
     return {
         name: DOWNLOAD_TOOL,
         description:
-            '下载一个 URL 到本地。多路径调度全部在脚本内完成，不消耗模型推理：'
-            + 'OpenSSL 栈（node/python）、系统栈（curl/wget/aria2c/IWR/BITS）、特殊路径（yt-dlp/git），'
-            + '外加镜像变体（GitHub 加速、HF 镜像、npm 镜像）。所有候选一起匹配（分批并发），只单路下载；'
-            + '低于基准 80% 判假 pass 就降级，全级不达标用 ≥ 基准 50% 的最快一条（标记 degraded），'
-            + '再不行返回 fallback 让人工下。'
-            + '落盘位置以宿主权限为上限：只读会话会直接拒绝，参数不能提权。'
+            '下载一个 URL 到本地。多路径调度全部在独立后台 Worker 内完成，不消耗模型推理：'
+            + 'OpenSSL 栈（node/python）、系统栈（curl/wget/aria2c/IWR/BITS）、特殊路径（yt-dlp/git），外加镜像变体。'
+            + '所有候选一起匹配（分批并发），只单路下载；低于基准 80% 判假 pass 就降级，全级不达标用 ≥ 基准 50% 的最快一条，再不行返回 fallback。'
+            + 'executionMode=auto（默认，预测/策略决定同步等待或转后台）、sync（最多等 waitBudgetMs）、background（立即返回 accepted + task_id）。'
+            + '预算到期或转后台只结束等待、不取消任务；随后用 download_status 查询，用 download_cancel 取消。'
+            + '同一会话同一 URL+目标的相同请求会复用已有任务，不会重复下载。落盘位置以宿主权限为上限：只读会话拒绝，参数不能提权。'
             + '★ 凡是要联网取文件的都先走它，不要自己拼 curl/wget，也不要在 ops_bash 里直接跑 pip install / npm install 联网装包：'
-            + '先 download_status 看权限与落盘白名单，再用 download 把 wheel / 安装包 / 仓库下到工作区，'
-            + '最后离线安装（pip 用 pip install --no-index --find-links <下载目录>）。',
+            + '先 download_status 看权限与落盘白名单，再用 download 把 wheel / 安装包 / 仓库下到工作区，最后离线安装（pip 用 pip install --no-index --find-links <下载目录>）。',
         parameters: {
             type: 'object',
             additionalProperties: false,
             properties: {
                 url: { type: 'string', description: '要下载的 URL（http/https 直链）。' },
                 dest: { type: 'string', description: '可选：落盘路径（含文件名）。不填则用配置的 destDir/<URL 文件名>。' },
-                sha256: { type: 'string', description: '可选：期望的 SHA256；给了就会校验。' },
-                timeoutMs: { type: 'number', description: '可选：单次下载预算（毫秒），默认取配置。' },
+                sha256: { type: 'string', description: '可选：期望的 SHA256（64 位 hex）；给了就会校验。' },
+                checksum: {
+                    anyOf: [
+                        { type: 'string', description: '十六进制摘要；对象形式可指定算法' },
+                        { type: 'object', additionalProperties: false, properties: { algo: { type: 'string', enum: ['sha256', 'md5'] }, value: { type: 'string' } }, required: ['algo', 'value'] },
+                    ],
+                    description: '可选：期望摘要（sha256 或 md5，或十六进制字符串）。与 sha256 同时给出必须一致。',
+                },
+                verify: { type: 'string', enum: ['on-demand', 'always'], description: '可选：校验策略；always 无预期摘要时只记录 computed，不宣称 verified。' },
+                executionMode: { type: 'string', enum: ['auto', 'sync', 'background'], description: '可选：等待偏好；auto 在无可靠预测时保守转后台。' },
+                waitBudgetMs: { type: 'number', minimum: 0, maximum: 840000, description: '可选：本次调用最多等待多久（毫秒，上限 840000=14 分钟，低于 15 分钟工具超时）；0 不等待。只影响等待，不是任务执行超时，也不会取消任务。' },
+                timeoutMs: { type: 'number', description: '可选：任务执行预算（毫秒），默认取配置。' },
                 mode: { type: 'string', enum: ['auto', 'sandbox', 'full'], description: '可选：传输模式；只能比宿主权限更严，请求 full 在受限会话里会被降成 sandbox。' },
                 special: { type: 'string', enum: ['ytdlp', 'git'], description: '可选：视频站走 ytdlp、仓库走 git。' },
                 refreshBaseline: { type: 'boolean', description: '可选：强制重测基准。' },
+                force: { type: 'boolean', description: '可选：跳过 completed 任务复用，创建新任务；不绕过目标已存在保护或活动任务占用。' },
+                reverify: { type: 'boolean', description: '可选：只对已有 completed 任务的最终文件重新校验可信摘要，不下载、不新建、不改写、不删除文件；不能与 force/refreshBaseline 同用。' },
             },
             required: ['url'],
         },
         output: {
-            schema: {
-                type: 'object',
-                additionalProperties: false,
-                properties: { text: { type: 'string' }, ok: { type: 'boolean' }, path: { type: 'string' } },
-                required: ['text'],
-            },
+            schema: { type: 'object', additionalProperties: false, properties: outputProps, required: ['text'] },
             render(_a, v) { return [{ type: 'text', text: String(v?.text ?? '') }]; },
         },
         timeoutMs: 15 * 60_000,
         async execute(args, exec) {
             const url = String(args?.url ?? '');
-            if (!url) return { text: '缺少 url。' };
-
+            if (!url) return { text: '缺少 url。', ok: false, path: '' };
             const rt = buildRuntime(hostPolicy(ctx, exec), config);
             if (!rt.canWrite) {
-                log?.('info', `download ${url} → 拒绝（${rt.permission.mode}）`);
+                log?.('info', `download refused (${rt.permission.mode})`);
                 return { text: rt.refusal, ok: false, path: '' };
             }
-
-            const task = tasks?.create?.({
-                url,
-                dest: previewDest(args, rt.cfg),
-                sessionId: sessionIdOf(exec),
-            });
-            if (task) persistTasks(rt.cfg.dataDir);
-            let progressFile = '';
-            let pollTimer = null;
-            if (task) {
-                try {
-                    progressFile = join(rt.cfg.dataDir, 'tmp', `progress-${task.id}.json`);
-                    mkdirSync(dirname(progressFile), { recursive: true });
-                } catch { progressFile = ''; }
-            }
-            const pollProgress = () => {
-                if (!task || !progressFile) return;
-                let p = null;
-                try { p = JSON.parse(readFileSync(progressFile, 'utf8')); } catch { return; }
-                if (!p || typeof p !== 'object') return;
-                const update = {};
-                if (typeof p.phase === 'string') update.phase = p.phase;
-                if (typeof p.detail === 'string') update.detail = p.detail;
-                if (typeof p.dest === 'string' && p.dest) update.dest = p.dest;
-                if (typeof p.route === 'string' && p.route) update.route = p.route;
-                if (typeof p.via === 'string') update.via = p.via;
-                if (typeof p.error === 'string') update.error = p.error;
-                if (typeof p.degraded === 'boolean') update.degraded = p.degraded;
-                for (const key of ['bytes', 'total', 'kbps']) {
-                    if (p[key] === undefined) continue;
-                    const n = Number(p[key]);
-                    if (Number.isFinite(n)) update[key] = n;
-                }
-                tasks.patch(task.id, update);
-            };
-            if (task && progressFile) {
-                pollTimer = setInterval(pollProgress, 200);
-                if (typeof pollTimer.unref === 'function') pollTimer.unref();
-            }
-
-            const budget = Number(args?.timeoutMs ?? rt.cfg.timeoutMs) + 90_000;
-            const cliArgs = [url];
-            if (args?.dest) cliArgs.push('--dest', String(args.dest));
-            if (args?.sha256) cliArgs.push('--sha256', String(args.sha256));
-            if (args?.timeoutMs) cliArgs.push('--timeout', String(args.timeoutMs));
+            let svc;
+            try { svc = await getTaskService(rt.cfg); }
+            catch (e) { return { text: `任务服务不可用：${e?.message || e}`, ok: false, path: '', error_code: 'TASK_SERVICE_UNAVAILABLE', error: String(e?.message || e) }; }
             const mode = clampMode(args?.mode, rt.permission);
-            if (mode) cliArgs.push('--mode', mode);
-            if (args?.special) cliArgs.push('--special', String(args.special));
-            if (args?.refreshBaseline) cliArgs.push('--refresh');
-
-            const r = await runCli(cliArgs, rt.cfg, budget, {
-                extraEnv: progressFile ? { DL_PROGRESS_FILE: progressFile } : undefined,
-            });
-            if (pollTimer) clearInterval(pollTimer);
-            pollProgress();
-            if (progressFile) { try { unlinkSync(progressFile); } catch { /* noop */ } }
-            if (task) {
-                if (r.ok) {
-                    tasks.finish(task.id, {
-                        ok: true,
-                        path: r.path ?? task.dest,
-                        bytes: r.bytes,
-                        total: r.bytes,
-                        kbps: r.kbps,
-                        route: r.route,
-                        via: r.via,
-                        ms: r.ms,
-                        degraded: r.degraded,
-                    });
-                } else {
-                    tasks.finish(task.id, {
-                        ok: false,
-                        error: r.reason || r.error || (r.timedOut ? '下载超时' : '未知原因'),
-                        path: r.suggestedDest,
-                        kbps: 0,
-                    });
-                }
-                persistTasks(rt.cfg.dataDir);
+            const runtimeConfig = mode ? { ...rt.cfg, mode } : rt.cfg;
+            const request = {
+                sessionId: taskSessionId(exec), url,
+                ...(args?.dest !== undefined ? { dest: args.dest } : { destDir: rt.cfg.destDir }),
+                ...(args?.sha256 !== undefined ? { sha256: args.sha256 } : {}),
+                ...(args?.checksum !== undefined ? { checksum: args.checksum } : {}),
+                ...(args?.verify !== undefined ? { verify: args.verify } : {}),
+                ...(args?.timeoutMs !== undefined ? { timeoutMs: args.timeoutMs } : {}),
+                ...(mode !== undefined ? { mode } : {}),
+                ...(args?.special !== undefined ? { special: args.special } : {}),
+                ...(args?.refreshBaseline !== undefined ? { refreshBaseline: args.refreshBaseline } : {}),
+                force: args?.force === true,
+                reverify: args?.reverify === true,
+            };
+            let r;
+            try {
+                r = await svc.submit({ request, runtimeConfig, executionMode: args?.executionMode || 'auto', waitBudgetMs: args?.waitBudgetMs });
+            } catch (e) {
+                r = { ok: false, code: e?.code || 'TASK_SERVICE_ERROR', error: String(e?.message || e) };
             }
-            log?.('info', `download ${url} → ${r.ok ? r.route : 'fallback'} (${r.kbps ?? 0} KB/s)`);
-            const text = [summaryText(r), ...(rt.warnings ?? []).map((w) => `⚠ ${w}`)].join('\n');
-            return { text, ok: Boolean(r.ok), path: r.path ?? r.suggestedDest ?? '' };
+            panelSync(tasks, r, { url, exec });
+            persistPanel(tasks, rt.cfg.dataDir);
+            if (r?.task_id && !TERMINAL_TASK_STATES.has(r.task?.state)) watchPanelTask(tasks, svc, rt.cfg.dataDir, r.task_id);
+            if (!r || typeof r !== 'object') r = { ok: false, code: 'TASK_SERVICE_ERROR', error: '空响应' };
+            const out = { text: taskSummaryText(r, rt.warnings ?? []), ok: Boolean(r.ok), path: typeof r.path === 'string' ? r.path : '' };
+            for (const key of ['task_id', 'status', 'accepted', 'reused', 'reverified', 'execution_mode', 'wait_decision', 'wait_reason', 'effective_wait_budget_ms', 'error_code', 'error', 'bytes', 'sha256', 'verified', 'route']) {
+                const value = key === 'error_code' ? r.code : r[key];
+                if (value !== undefined && value !== null) out[key] = value;
+            }
+            if (r.task_id && !out.task_id) out.task_id = r.task_id;
+            if (r.status === undefined && r.task?.state) out.status = r.task.state;
+            log?.('info', `download task=${r.task_id ?? 'none'} status=${r.task?.state ?? r.code ?? 'unknown'}`);
+            return out;
+        },
+    };
+}
+
+function makeCancelTool({ ctx, config, log }) {
+    return {
+        name: CANCEL_TOOL,
+        description: '取消本会话的下载任务：终止 Worker 进程树、清理任务暂存并记录 canceled；不会删除用户已发布的最终文件。终态任务保持不变。',
+        parameters: { type: 'object', additionalProperties: false, properties: { task_id: { type: 'string', description: '要取消的任务 ID。' } }, required: ['task_id'] },
+        output: { schema: { type: 'object', additionalProperties: false, properties: { text: { type: 'string' }, ok: { type: 'boolean' }, task_id: { type: 'string' }, status: { type: 'string' }, accepted: { type: 'boolean' }, error_code: { type: 'string' } }, required: ['text'] }, render(_a, v) { return [{ type: 'text', text: String(v?.text ?? '') }]; } },
+        timeoutMs: 30_000,
+        async execute(args, exec) {
+            const taskId = String(args?.task_id ?? '');
+            if (!taskId) return { text: '缺少 task_id。', ok: false };
+            const rt = buildRuntime(hostPolicy(ctx, exec), config);
+            if (!rt.canWrite) return { text: rt.refusal, ok: false };
+            let r;
+            try { const svc = await getTaskService(rt.cfg); r = await svc.cancelTask(taskId, { sessionId: taskSessionId(exec) }); }
+            catch (e) { r = { ok: false, code: e?.code || 'TASK_SERVICE_ERROR', error: String(e?.message || e) }; }
+            const status = r.task?.state || r.status;
+            const terminal = status === 'canceled' || status === 'completed' || status === 'failed';
+            const operationOk = Boolean(r.ok || (r.task_id && terminal));
+            const out = { text: operationOk ? (status === 'canceled' ? `任务 ${taskId} 已取消（终态 canceled）。` : `任务 ${taskId} 已处于终态：${status}，未再改动。`) : `取消失败${r.code ? '：' + r.code : ''}${r.error ? ' — ' + r.error : ''}`, ok: operationOk };
+            if (r.task_id) out.task_id = r.task_id;
+            if (status) out.status = status;
+            if (r.accepted !== undefined) out.accepted = Boolean(r.accepted);
+            if (!operationOk && r.code) out.error_code = r.code;
+            log?.('info', `cancel task=${taskId} ok=${operationOk} state=${status ?? r.code ?? 'unknown'}`);
+            return out;
         },
     };
 }
@@ -875,21 +978,63 @@ function makeProbeTool({ ctx, config, log }) {
     };
 }
 
+function formatTaskLine(rec) {
+    const p = rec.progress || {};
+    const state = rec.state;
+    const bytes = Number(p.bytes ?? rec.result?.bytes ?? 0) || 0;
+    const total = Number(p.total ?? 0) || 0;
+    const pct = total > 0 ? ` ${Math.min(100, Math.round(bytes / total * 100))}%` : '';
+    const speed = Number(p.kbps) > 0 ? ` ${Math.round(Number(p.kbps))} KB/s` : '';
+    const parts = [`${rec.taskId}`, state, `${bytes}${total ? '/' + total : ''} 字节${pct}${speed}`];
+    if (rec.result?.route || p.route) parts.push(`线路 ${rec.result?.route || p.route}`);
+    if (rec.result?.verified === true) parts.push('SHA256 已验证');
+    if (rec.result?.path) parts.push(`→ ${rec.result.path}`);
+    else if (rec.params?.destCanonical) parts.push(`→ ${rec.params.destCanonical}`);
+    if (rec.error?.code) parts.push(`错误 ${rec.error.code}${rec.error.message ? '：' + rec.error.message : ''}`);
+    return parts.join('｜');
+}
+function formatTaskDetail(rec) {
+    const lines = [formatTaskLine(rec)];
+    if (rec.progress?.phase) lines.push(`阶段：${rec.progress.phase}${rec.progress.detail ? ' — ' + rec.progress.detail : ''}`);
+    const v = rec.verification || {};
+    if (v.status) lines.push(`校验：${v.status}${v.algo ? '｜算法 ' + v.algo : ''}${v.actual ? '｜actual ' + v.actual : ''}`);
+    if (rec.artifact?.identity) lines.push(`文件身份：size ${rec.artifact.identity.size ?? '?'}｜mtime ${rec.artifact.identity.mtimeMs ?? '?'}｜fileId ${rec.artifact.identity.fileId ?? '不可得'}`);
+    if (rec.error?.retryable !== undefined) lines.push(`可重试：${rec.error.retryable ? '是' : '否'}`);
+    return lines.join('\n');
+}
 function makeStatusTool({ ctx, config }) {
     return {
         name: STATUS_TOOL,
         description:
-            '查下载调度器状态：当前权限天花板、落盘目录与白名单、代理、各传输后端是否可用、基准速度、路径表。'
-            + '只读会话也能用（不落盘）。开始任何联网下载或装包（pip/npm/模型/仓库）之前先看它；'
-            + '排「为什么慢/为什么失败」时也先看它。',
-        parameters: { type: 'object', additionalProperties: false, properties: {} },
+            '查下载调度器状态：当前权限天花板、落盘目录与白名单、代理、各传输后端、基准速度、路径表；也可查任务。'
+            + '传入 task_id 查询单个任务的权威状态/进度/校验/结果（仅限本会话）；不传 task_id 时附带最近任务列表，可用 limit/offset 分页。'
+            + '只读会话也能查询（不写磁盘）。开始任何联网下载或装包（pip/npm/模型/仓库）之前先看；排「为什么慢/为什么失败」时也先看。',
+        parameters: {
+            type: 'object', additionalProperties: false,
+            properties: {
+                task_id: { type: 'string', description: '可选：查询指定任务的详情。' },
+                limit: { type: 'number', minimum: 1, maximum: 100, description: '可选：任务列表条数，默认 8。' },
+                offset: { type: 'number', minimum: 0, description: '可选：任务列表偏移，默认 0。' },
+                cursor: { type: 'string', description: '可选：任务列表游标（上一页返回的 nextCursor，或状态文本里的 offset）。' },
+            },
+        },
         output: {
             schema: { type: 'object', additionalProperties: false, properties: { text: { type: 'string' } }, required: ['text'] },
             render(_a, v) { return [{ type: 'text', text: String(v?.text ?? '') }]; },
         },
         timeoutMs: 90_000,
-        async execute(_args, exec) {
+        async execute(args, exec) {
             const rt = buildRuntime(hostPolicy(ctx, exec), config);
+            const sessionId = taskSessionId(exec);
+            let store = null; let storeError = '';
+            try { store = await getTaskStore(rt.cfg, { readOnly: true }); } catch (e) { storeError = String(e?.message || e); }
+            if (args?.task_id !== undefined) {
+                if (!store) return { text: `任务存储不可用：${storeError || '未知'}` };
+                try {
+                    const rec = await store.get(String(args.task_id), { sessionId });
+                    return { text: rec ? formatTaskDetail(rec) : `任务不存在或不属于本会话：${args.task_id}` };
+                } catch (e) { return { text: `任务查询失败${e?.code ? '：' + e.code : ''} — ${e?.message || e}` }; }
+            }
             const r = await runCli(['--status'], rt.cfg, 90_000, { capture: 'stdout' });
             if (!r || r.ok === false) return { text: `状态读取失败：${r?.error ?? '未知'}` };
             const t = r.env?.tools ?? {};
@@ -905,12 +1050,25 @@ function makeStatusTool({ ctx, config }) {
                 `后端：${tools}`,
                 r.baseline ? `基准：${r.baseline.mode} / ${r.baseline.generatedAt} / ${r.baseline.entries} 条` : '基准：未生成（首次下载自动测）',
                 '',
-                '路径表：',
-                ...(r.routes ?? []).map((x) => `  ${x.tier}级 ${x.id}（${x.label}）`),
-                '',
-                '特殊：',
-                ...(r.special ?? []).map((x) => `  ${x.tier}级 ${x.id}（${x.label}）`),
+                '近期任务：',
             ];
+            if (!store) lines.push(`  （任务存储不可用：${storeError || '未知'}）`);
+            else {
+                try {
+                    const limit = args?.limit === undefined ? 8 : Number(args.limit);
+                    const offset = args?.offset === undefined ? 0 : Number(args.offset);
+                    if (!Number.isInteger(limit) || limit < 1 || limit > 100 || !Number.isInteger(offset) || offset < 0) lines.push('  （limit/offset 参数无效）');
+                    else {
+                        const query = { sessionId, limit, offset };
+                        if (args?.cursor) query.cursor = String(args.cursor);
+                        const res = await store.list(query);
+                        if (!res.items.length) lines.push('  （暂无任务）');
+                        for (const rec of res.items) lines.push('  ' + formatTaskLine(rec));
+                        if (res.nextCursor) lines.push(`  （还有更多；下一批 offset=${offset + res.items.length}）`);
+                    }
+                } catch (e) { lines.push(`  （任务列表读取失败：${e?.message || e}）`); }
+            }
+            lines.push('', '路径表：', ...(r.routes ?? []).map((x) => `  ${x.tier}级 ${x.id}（${x.label}）`), '', '特殊：', ...(r.special ?? []).map((x) => `  ${x.tier}级 ${x.id}（${x.label}）`));
             return { text: lines.join('\n') };
         },
     };
@@ -1023,6 +1181,7 @@ export function apply(ctx, config) {
 
     for (const [tool, label] of [
         [makeDownloadTool({ ctx, config, log, tasks }), DOWNLOAD_TOOL],
+        [makeCancelTool({ ctx, config, log }), CANCEL_TOOL],
         [makeStatusTool({ ctx, config }), STATUS_TOOL],
         [makeBaselineTool({ ctx, config }), BASELINE_TOOL],
         [makeProbeTool({ ctx, config, log }), PROBE_TOOL],
