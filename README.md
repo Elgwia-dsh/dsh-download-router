@@ -8,6 +8,12 @@ It does not download anything itself. It gives the AI four extra tools and hands
 
 This repository is the **DSH plugin**. The downloader itself lives in the `download-router` repository.
 
+## DSH Plugin listing
+
+本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
+
+This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repository and display its plugin information on that site.
+
 > **Package name**: on npm it is `dsh-multiroute-dl` (`dsh-download-router` was taken); the repository
 > is still called `dsh-download-router`. The bundled `cordis.patch.yml` must name the **package**, not
 > the repository — otherwise the profile fails with `ERR_MODULE_NOT_FOUND` / `bundle application: failed`.
@@ -84,13 +90,15 @@ The third one is for development: put both folders next to each other and it run
 
 ## Install
 
-**A. From npm (simplest)**
+**A. Install into a DSH profile (recommended)**
 
 ```bash
-npm i -g dsh-multiroute-dl
+dsh plugin --profile web add dsh-multiroute-dl
 ```
 
-The downloader (npm package `multiroute-dl`) comes with it.
+Use the profile DSH actually runs with (`web` in the command above; for the Desktop app, pass
+`--profile desktop`). The downloader (npm package `multiroute-dl@1.0.5`) comes with it as an npm
+dependency. If the panel button does not appear immediately, restart the DSH host once.
 
 **B. From the plugin market**
 

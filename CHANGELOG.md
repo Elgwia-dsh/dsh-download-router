@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.2.2] — 2026-12-24
+
+补齐 dsh-plugin 社区插件市场收录所需的 README 声明与安装命令。
+
+### Changed
+
+- **README（中英文）加入收录声明**：写明本项目授权 [DSH Plugin](https://dsh-plugin.org/)
+  收录本仓库并在该站展示插件信息，链接指向 https://dsh-plugin.org/。
+- **默认安装方式改为 DSH 插件 CLI**：`dsh plugin --profile web add dsh-multiroute-dl`；
+  桌面版把 profile 换成 `desktop`。原 `npm i -g` 不再作为 DSH 安装方式展示。
+- 运行时代码、依赖 `multiroute-dl ^1.0.5` 与 `engines.dsh ^0.4.0-alpha.1` 均保持不变；
+  1.2.2 用于把更新后的 README 同步到 npm。
+
+### Verified
+
+- 仓库公开、已有 GitHub topic `dsh-plugin`；根目录 `package.json` 声明包名与版本，
+  `dsh/index.js` 导出 `apply(ctx)`。
+- `npm test` 全通过：35 + 5 + 12；`npm pack --dry-run` 8 files。
+
 ## [1.2.1] — 2026-12-24
 
 适配 DSH 0.4.0-alpha.1；运行时代码无需改动，更新版本声明与发布资料。

@@ -8,6 +8,10 @@
 
 这个仓库是 **DSH 插件**；下载器本身在 `download-router` 那个仓库。
 
+## DSH Plugin 收录
+
+本项目授权 [DSH Plugin](https://dsh-plugin.org/) 收录本仓库，并在该站展示插件信息。
+
 > **包名**：npm 上是 `dsh-multiroute-dl`（`dsh-download-router` 在 npm 被占），仓库名仍叫 `dsh-download-router`。
 > 插件自带的 `cordis.patch.yml` 里 `name` 必须写包名，否则 profile 加载时报
 > `ERR_MODULE_NOT_FOUND`、`bundle application: failed`。这条 **1.0.3 才修**：
@@ -86,13 +90,14 @@ AI 调工具
 
 ## 怎么装
 
-**A. 从 npm 装（最简单）**
+**A. 用 DSH 插件 CLI 安装（推荐）**
 
 ```bash
-npm i -g dsh-multiroute-dl
+dsh plugin --profile web add dsh-multiroute-dl
 ```
 
-下载器（npm 包 `multiroute-dl`）会作为依赖一起装上。
+把上面的 `web` 换成你实际运行的 profile（桌面版用 `--profile desktop`）。下载器
+（npm 包 `multiroute-dl@1.0.5`）会作为依赖一起装上。面板按钮若未立即出现，重启一次 DSH 宿主。
 
 **B. 从插件市场装**
 
