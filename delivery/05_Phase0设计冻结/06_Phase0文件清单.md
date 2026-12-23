@@ -1,6 +1,6 @@
-# 06 — Phase 0 预计新增/修改文件清单
+# 06 — Phase 0 新增/修改文件清单（实施核对）
 
-> 状态：待确认的实施范围冻结稿；**本轮未修改任何仓库文件**。下列文件为经确认后 Phase 0 实施时将新增/修改的完整清单；超出本清单视为范围扩大，需先确认。
+> 状态：**已实施并完成 D1–D6 修订（2026-12-24）；本清单用于 Phase 0 实施范围核对，实际提交见 08 修订记录；生产运行时未修改，未进入 Phase 1**。
 
 ## 1. 核心仓库 `E:\dsh-home\plugins\download-router`（multiroute-dl）
 
@@ -33,7 +33,7 @@
 
 | 路径 | 修改内容 | 兼容性/影响 |
 | --- | --- | --- |
-| `test.mjs` | 修复 CLI 子进程冒烟测试的沙箱管道 skip：将 `cli()` 改为 `--result <tempfile>` 方式（或等价文件交接）读取结果，移除 `Skipped/EPERM` 跳过路径；保留原 60 项断言与测试目标，不降低断言 | 仅测试基础设施；不改生产代码；所有测试真实执行/失败即非 0 |
+| `test.mjs` | 修复 CLI 子进程冒烟测试的沙箱管道 skip：将 `cli()` 改为 `--result <tempfile>` 方式（或等价文件交接）读取结果，移除 `Skipped/EPERM` 跳过路径；保留原有断言并全部真实执行（当前 64 项，0 skip） | 仅测试基础设施；不改生产代码；所有测试真实执行/失败即非 0 |
 | `test-e2e.mjs` | 改用共享 `test/fixtures/local-http-server.mjs`（保持原 6 项断言与行为：正常下载/sha 正确与错误/两跳重定向/截断清理/超时预算；fixture 可附加 Range/ETag 等配置供后续使用） | 仅测试基础设施；不弱化原断言；仍离线本地回环 |
 | `package.json` | `scripts.test` 串联原测试 + 新策略测试 + TaskStore 契约测试 + local-fixture 自检；保持零依赖、`engines` 不变（Phase 0 不引入依赖/不提升 Node 下限） | 仅测试脚本；不改包名/exports/运行入口；`files` 不把 test 纳入发布（Phase 0 可不改 files；docs 发布策略另行确认） |
 | `CHANGELOG.md` | 新增 Phase 0 条目（设计冻结文档、policy 纯函数、TaskStore 接口/契约测试、测试地基修复；注明未改生产运行逻辑） | 文档 |
@@ -57,6 +57,6 @@
 
 ## 4. 提交与回滚（经确认实施后）
 
-- 每个仓库 Phase 0 独立 Git commit（保留基线哈希/回滚点）；本次交付不执行提交。
+- 每个仓库 Phase 0 独立 Git commit（保留基线哈希/回滚点）；Phase 0 已分别提交（内核 `ede89dd`、修订 `8e10851`；测试仓库文档提交见交付记录/08 修订记录），生产 `origin` 未推送。
 - 回滚：仅移除新增 `docs/`、`lib/policy/`、`lib/task/`、`test/` 新文件，还原 `test.mjs`/`test-e2e.mjs`/`package.json`/`CHANGELOG.md`（及插件 `test-contract.mjs`）；无数据结构/生产行为迁移，回滚安全。
-- Phase 0 完成后汇报：修改文件清单、测试命令、实际测试结果（不虚报）、兼容性影响、已知风险；等待确认后进入前置修复阶段，不自动进入。
+- Phase 0 完成后已汇报修改文件清单、测试命令、实际测试结果（不虚报）、兼容性影响、已知风险；当前等待舰长确认后再进入前置修复阶段，不自动进入。

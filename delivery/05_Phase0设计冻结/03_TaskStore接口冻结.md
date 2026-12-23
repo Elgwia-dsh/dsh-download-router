@@ -1,7 +1,7 @@
-# 03 — TaskStore 七方法接口冻结（Phase 0 设计 · 未实现）
+# 03 — TaskStore 七方法接口冻结（Phase 0 接口定义；生产实现未开始）
 
-> 状态：待确认的接口冻结稿；**未编写代码、未修改仓库**。Phase 0 只新增 `lib/task/task-store.js` 接口定义/JSDoc/常量/形状断言，不附生产实现；MemoryTaskStore 是测试夹具（见 04），FileTaskStore 在 Phase 1 实现。  
-> 位置：`download-router/lib/task/task-store.js`（Phase 0 实施时新增）。
+> 状态：**已冻结并完成 D1–D6 修订（2026-12-24）；Phase 0 已新增 `lib/task/task-store.js` 接口定义/JSDoc/常量/形状断言，不附生产实现；MemoryTaskStore 是测试夹具（见 04），FileTaskStore 在 Phase 1 实现**。  
+> 位置：`download-router/lib/task/task-store.js`（Phase 0 已新增）。
 
 ## 1. 接口原则（规范契约 / normative）
 

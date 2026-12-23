@@ -1,8 +1,9 @@
 # Phase 0 设计冻结全集（合并文档 · D1–D6 修订版）
 
 > 修订日期：2026-12-24  
-> 状态：**已实施 Phase 0，并按舰长决定完成 D1–D6 冲突修订；当前等待确认后进入 Phase 1**。  
+> 状态：**已实施 Phase 0，并按舰长决定完成 D1–D6 冲突修订；冻结文档状态已同步（2026-12-24）；当前等待确认后进入 Phase 1**。  
 > 本版修订：D1 reverify/TTL 解耦；D2 recover 跳过规则与原子迁移；D3 预测配置统一 `config.prediction.*`；D4 终态白名单含 result；D5 错误码补齐 39 个；D6 waitBudgetMs=0 的 sync/auto 边界。另同步修正 Policy 两处实现偏差（原始 URL path 保留、verify always 不接受 computed）与测试缺口。  
+> 文档收尾：修正 01–06 的状态头/标题、06 的提交与实际测试数量表述；技术规则正文不变。  
 > 本文件把 7 份交付物合并为单一文档；正文保持各分册当前版本。
 
 ## 目录
@@ -12,7 +13,7 @@
 3. 【03】TaskStore 七方法完整接口定义与状态迁移表
 4. 【04】MemoryTaskStore 测试夹具要求 + C01–C14 十四类契约测试
 5. 【05】每个测试类别的目标、文件与验收断言
-6. 【06】Phase 0 预计新增/修改/明确不改的文件清单
+6. 【06】Phase 0 文件清单与实施核对
 7. 【00】全部规则与文档位置对照
 
 ---
@@ -21,8 +22,8 @@
 
 # Phase 0 设计冻结档案（四份完整设计文档合并本）
 
-> 版本：最终修订稿（2026-12-24，补充 interrupted 占用、reverify changeTime 边界、trustPolicy 内部可信边界）  
-> 状态：**待舰长最终审阅确认；未编写 Phase 0 代码，未修改两个项目仓库**。  
+> 版本：D1–D6 修订版（2026-12-24；含 interrupted 占用、reverify changeTime 边界、trustPolicy 内部可信边界）  
+> 状态：**已冻结并完成 D1–D6 修订（2026-12-24）；Phase 0 已按本稿实现纯策略/接口/测试；生产 TaskService/FileTaskStore/Worker 尚未实现，未进入 Phase 1**。  
 > 档案包含：文档一 ARCHITECTURE、文档二 TASK-LIFECYCLE、文档三 API-CONTRACT、文档四 PREDICTION-ENGINE。  
 > 已纳入 D1–D8、R1–R8 及全部补充规则与最终冻结规则。  
 > 配套文档（同目录）：`00_冻结说明与规则对照.md`、`02_Policy模块接口冻结.md`、`03_TaskStore接口冻结.md`、`04_MemoryTaskStore测试契约.md`、`05_测试类别与测试目标.md`、`06_Phase0文件清单.md`。
@@ -32,7 +33,7 @@
 # ARCHITECTURE — dsh-download-router / multiroute-dl 架构设计（Phase 0 修订稿）
 
 > 版本：Phase 0 设计修订稿（2026-12-24）  
-> 状态：**待确认的设计文档；未实现、未修改项目源码**。确认后再按 Phase 0 范围编写代码。  
+> 状态：**已冻结并完成 D1–D6 修订（2026-12-24）；Phase 0 已按本稿实现纯策略/接口/测试；生产 TaskService/FileTaskStore/Worker 尚未实现**。  
 > 口径：本文与 `TASK-LIFECYCLE.md`、`API-CONTRACT.md`、`PREDICTION-ENGINE.md` 配套；已纳入 R1–R8 决策与舰长第 1–8 条补充规则。
 
 ## 1. 目标与边界
@@ -308,7 +309,7 @@ cleanup(opts) → Promise<{ removedTasks: string[], removedTempDirs: string[], s
 # TASK-LIFECYCLE — 任务生命周期、幂等、冲突与恢复设计（Phase 0 修订稿）
 
 > 版本：Phase 0 设计修订稿（2026-12-24）  
-> 状态：**待确认的设计文档；未实现、未修改项目源码**。  
+> 状态：**已冻结并完成 D1–D6 修订（2026-12-24）；Phase 0 已按本稿实现纯策略/接口/测试；生产 TaskService/FileTaskStore/Worker 尚未实现**。  
 > 配套：`ARCHITECTURE.md` / `API-CONTRACT.md` / `PREDICTION-ENGINE.md`。本文已纳入 R1–R8 及舰长第 1–8 条补充规则。
 
 ## 1. 术语与不变量
@@ -590,7 +591,7 @@ idempotencyKey = (sessionId, urlCanonical, destCanonical)
 # API-CONTRACT — 对外行为、参数、错误码与内部接口契约（Phase 0 修订稿）
 
 > 版本：Phase 0 设计修订稿（2026-12-24）  
-> 状态：**待确认的设计文档；未实现、未修改项目源码**。  
+> 状态：**已冻结并完成 D1–D6 修订（2026-12-24）；Phase 0 已按本稿实现纯策略/接口/测试；生产 TaskService/FileTaskStore/Worker 尚未实现**。  
 > 配套：`ARCHITECTURE.md` / `TASK-LIFECYCLE.md` / `PREDICTION-ENGINE.md`。Phase 0 只冻结对外行为/接口契约，不冻结内部存储技术实现细节。
 
 ## 1. 接口层次
@@ -945,10 +946,10 @@ confidence = f(sampleCount, speedCV, totalKnown, recentSwitches, sourceType, age
 
 <!-- ===== 第 2 部分：原 02_Policy模块接口冻结.md ===== -->
 
-# 02 — 五个 Policy 模块接口冻结（Phase 0 · 未实现）
+# 02 — 五个 Policy 模块接口冻结（Phase 0 · 已实现）
 
-> 状态：待确认的接口冻结稿；**未编写代码、未修改仓库**。  
-> 位置（Phase 0 实施时新增）：`download-router/lib/policy/{conflict,checksum,idempotency,timeouts,errors}.js`。  
+> 状态：**已冻结并完成 D1–D6 修订（2026-12-24）；Phase 0 已实现五个纯策略模块（零 I/O/网络/真实时钟）；不包含 Phase 1 生产服务**。  
+> 位置（Phase 0 已新增）：`download-router/lib/policy/{conflict,checksum,idempotency,timeouts,errors}.js`。  
 > 通用约定：纯 ESM、零 I/O、零网络、零真实时钟/随机依赖；预期内的参数/校验失败返回 `{ok:false, error:{code, message, details?}}`，不抛异常；成功返回 `{ok:true, ...}`。错误码必须在 `errors.js` 注册。所有函数输入不修改（不 mutate）。
 
 ## 1. `errors.js`（错误码常量与元数据）
@@ -1202,10 +1203,10 @@ export const CHECKSUM_ALGOS = Object.freeze({
 
 <!-- ===== 第 3 部分：原 03_TaskStore接口冻结.md ===== -->
 
-# 03 — TaskStore 七方法接口冻结（Phase 0 设计 · 未实现）
+# 03 — TaskStore 七方法接口冻结（Phase 0 接口定义；生产实现未开始）
 
-> 状态：待确认的接口冻结稿；**未编写代码、未修改仓库**。Phase 0 只新增 `lib/task/task-store.js` 接口定义/JSDoc/常量/形状断言，不附生产实现；MemoryTaskStore 是测试夹具（见 04），FileTaskStore 在 Phase 1 实现。  
-> 位置：`download-router/lib/task/task-store.js`（Phase 0 实施时新增）。
+> 状态：**已冻结并完成 D1–D6 修订（2026-12-24）；Phase 0 已新增 `lib/task/task-store.js` 接口定义/JSDoc/常量/形状断言，不附生产实现；MemoryTaskStore 是测试夹具（见 04），FileTaskStore 在 Phase 1 实现**。  
+> 位置：`download-router/lib/task/task-store.js`（Phase 0 已新增）。
 
 ## 1. 接口原则（规范契约 / normative）
 
@@ -1386,7 +1387,7 @@ export const CHECKSUM_ALGOS = Object.freeze({
 
 # 04 — MemoryTaskStore 测试契约（Phase 0 测试夹具；非生产实现）
 
-> 状态：待确认的设计冻结稿；**未编写代码、未修改仓库**。  
+> 状态：**已冻结并完成 D1–D6 修订（2026-12-24）；Phase 0 已实现 MemoryTaskStore 测试夹具与 C01–C14 可执行契约测试；非生产实现**。  
 > 范围：`download-router/test/fixtures/memory-task-store.mjs`（测试专用参考实现）+ `download-router/test/task-store-contract.mjs`（可执行契约测试套件）。  
 > 重要：MemoryTaskStore 仅用于 Phase 0 验证七方法契约测试与纯语义（CAS/唯一键/原子 claim/lease 逻辑），**单进程、内存、注入时钟，不证明持久化、跨进程并发、崩溃恢复**；不代表 Phase 1 生产 FileTaskStore 验收。Phase 1 FileTaskStore 必须不改断言通过同一契约测试，并另行通过真实并发/跨进程/崩溃恢复测试（见 03 文档与 ARCHITECTURE `7.6）。
 
@@ -1524,8 +1525,8 @@ export const CHECKSUM_ALGOS = Object.freeze({
 
 # 05 — Phase 0 测试类别与测试目标
 
-> 状态：待确认的设计冻结稿；**未编写代码、未修改仓库**。  
-> 原则：所有测试必须真实执行；不允许静默 skip、降低断言或伪造成功；缺少必要下载内核时契约测试必须明确失败（exit 非 0）。Phase 0 仅执行设计/纯函数/接口契约/测试地基；生产链路与 Phase 1+ 功能不在本表 Phase 0 执行范围（另注明未来验证目标）。
+> 状态：**已冻结并完成 D1–D6 修订（2026-12-24）；Phase 0 已实现并真实执行纯函数/接口契约/测试地基测试**。  
+> 原则：所有测试必须真实执行；不允许静默 skip、降低断言或伪造成功；缺少必要下载内核时契约测试必须明确失败（exit 非 0）。Phase 0 已执行设计/纯函数/接口契约/测试地基；生产链路与 Phase 1+ 功能不在本表 Phase 0 执行范围（另注明未来验证目标）。
 
 ## 1. Phase 0 测试类别、目标与文件
 
@@ -1569,15 +1570,15 @@ export const CHECKSUM_ALGOS = Object.freeze({
 | P3 产品化 | 面板/任务 API/精简结果/退避查询、会话隔离与切换收起（需 R7 前置验证）、诊断脱敏 |
 | P4 生态 | 更多来源/MCP 适配层/CLI/SDK/兼容矩阵 |
 
-> Phase 0 测试全部真实执行，不跳过、不削弱断言；Phase 0 完成后按汇报等待确认再进入前置修复与 Phase 1。
+> Phase 0 测试全部真实执行，不跳过、不削弱断言；Phase 0 已完成，当前等待舰长确认后再进入前置修复与 Phase 1。
 
 ---
 
 <!-- ===== 第 6 部分：原 06_Phase0文件清单.md ===== -->
 
-# 06 — Phase 0 预计新增/修改文件清单
+# 06 — Phase 0 新增/修改文件清单（实施核对）
 
-> 状态：待确认的实施范围冻结稿；**本轮未修改任何仓库文件**。下列文件为经确认后 Phase 0 实施时将新增/修改的完整清单；超出本清单视为范围扩大，需先确认。
+> 状态：**已实施并完成 D1–D6 修订（2026-12-24）；本清单用于 Phase 0 实施范围核对，实际提交见 08 修订记录；生产运行时未修改，未进入 Phase 1**。
 
 ## 1. 核心仓库 `E:\dsh-home\plugins\download-router`（multiroute-dl）
 
@@ -1610,7 +1611,7 @@ export const CHECKSUM_ALGOS = Object.freeze({
 
 | 路径 | 修改内容 | 兼容性/影响 |
 | --- | --- | --- |
-| `test.mjs` | 修复 CLI 子进程冒烟测试的沙箱管道 skip：将 `cli()` 改为 `--result <tempfile>` 方式（或等价文件交接）读取结果，移除 `Skipped/EPERM` 跳过路径；保留原 60 项断言与测试目标，不降低断言 | 仅测试基础设施；不改生产代码；所有测试真实执行/失败即非 0 |
+| `test.mjs` | 修复 CLI 子进程冒烟测试的沙箱管道 skip：将 `cli()` 改为 `--result <tempfile>` 方式（或等价文件交接）读取结果，移除 `Skipped/EPERM` 跳过路径；保留原有断言并全部真实执行（当前 64 项，0 skip） | 仅测试基础设施；不改生产代码；所有测试真实执行/失败即非 0 |
 | `test-e2e.mjs` | 改用共享 `test/fixtures/local-http-server.mjs`（保持原 6 项断言与行为：正常下载/sha 正确与错误/两跳重定向/截断清理/超时预算；fixture 可附加 Range/ETag 等配置供后续使用） | 仅测试基础设施；不弱化原断言；仍离线本地回环 |
 | `package.json` | `scripts.test` 串联原测试 + 新策略测试 + TaskStore 契约测试 + local-fixture 自检；保持零依赖、`engines` 不变（Phase 0 不引入依赖/不提升 Node 下限） | 仅测试脚本；不改包名/exports/运行入口；`files` 不把 test 纳入发布（Phase 0 可不改 files；docs 发布策略另行确认） |
 | `CHANGELOG.md` | 新增 Phase 0 条目（设计冻结文档、policy 纯函数、TaskStore 接口/契约测试、测试地基修复；注明未改生产运行逻辑） | 文档 |
@@ -1634,9 +1635,9 @@ export const CHECKSUM_ALGOS = Object.freeze({
 
 ## 4. 提交与回滚（经确认实施后）
 
-- 每个仓库 Phase 0 独立 Git commit（保留基线哈希/回滚点）；本次交付不执行提交。
+- 每个仓库 Phase 0 独立 Git commit（保留基线哈希/回滚点）；Phase 0 已分别提交（内核 `ede89dd`、修订 `8e10851`；测试仓库文档提交见交付记录/08 修订记录），生产 `origin` 未推送。
 - 回滚：仅移除新增 `docs/`、`lib/policy/`、`lib/task/`、`test/` 新文件，还原 `test.mjs`/`test-e2e.mjs`/`package.json`/`CHANGELOG.md`（及插件 `test-contract.mjs`）；无数据结构/生产行为迁移，回滚安全。
-- Phase 0 完成后汇报：修改文件清单、测试命令、实际测试结果（不虚报）、兼容性影响、已知风险；等待确认后进入前置修复阶段，不自动进入。
+- Phase 0 完成后已汇报修改文件清单、测试命令、实际测试结果（不虚报）、兼容性影响、已知风险；当前等待舰长确认后再进入前置修复阶段，不自动进入。
 
 ---
 

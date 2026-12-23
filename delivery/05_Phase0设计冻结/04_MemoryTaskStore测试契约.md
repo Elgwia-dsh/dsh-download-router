@@ -1,6 +1,6 @@
 # 04 — MemoryTaskStore 测试契约（Phase 0 测试夹具；非生产实现）
 
-> 状态：待确认的设计冻结稿；**未编写代码、未修改仓库**。  
+> 状态：**已冻结并完成 D1–D6 修订（2026-12-24）；Phase 0 已实现 MemoryTaskStore 测试夹具与 C01–C14 可执行契约测试；非生产实现**。  
 > 范围：`download-router/test/fixtures/memory-task-store.mjs`（测试专用参考实现）+ `download-router/test/task-store-contract.mjs`（可执行契约测试套件）。  
 > 重要：MemoryTaskStore 仅用于 Phase 0 验证七方法契约测试与纯语义（CAS/唯一键/原子 claim/lease 逻辑），**单进程、内存、注入时钟，不证明持久化、跨进程并发、崩溃恢复**；不代表 Phase 1 生产 FileTaskStore 验收。Phase 1 FileTaskStore 必须不改断言通过同一契约测试，并另行通过真实并发/跨进程/崩溃恢复测试（见 03 文档与 ARCHITECTURE `7.6）。
 

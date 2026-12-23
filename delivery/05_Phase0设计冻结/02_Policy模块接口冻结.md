@@ -1,7 +1,7 @@
-# 02 — 五个 Policy 模块接口冻结（Phase 0 · 未实现）
+# 02 — 五个 Policy 模块接口冻结（Phase 0 · 已实现）
 
-> 状态：待确认的接口冻结稿；**未编写代码、未修改仓库**。  
-> 位置（Phase 0 实施时新增）：`download-router/lib/policy/{conflict,checksum,idempotency,timeouts,errors}.js`。  
+> 状态：**已冻结并完成 D1–D6 修订（2026-12-24）；Phase 0 已实现五个纯策略模块（零 I/O/网络/真实时钟）；不包含 Phase 1 生产服务**。  
+> 位置（Phase 0 已新增）：`download-router/lib/policy/{conflict,checksum,idempotency,timeouts,errors}.js`。  
 > 通用约定：纯 ESM、零 I/O、零网络、零真实时钟/随机依赖；预期内的参数/校验失败返回 `{ok:false, error:{code, message, details?}}`，不抛异常；成功返回 `{ok:true, ...}`。错误码必须在 `errors.js` 注册。所有函数输入不修改（不 mutate）。
 
 ## 1. `errors.js`（错误码常量与元数据）

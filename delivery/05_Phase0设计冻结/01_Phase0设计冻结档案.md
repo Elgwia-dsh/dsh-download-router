@@ -1,7 +1,7 @@
 # Phase 0 设计冻结档案（四份完整设计文档合并本）
 
-> 版本：最终修订稿（2026-12-24，补充 interrupted 占用、reverify changeTime 边界、trustPolicy 内部可信边界）  
-> 状态：**待舰长最终审阅确认；未编写 Phase 0 代码，未修改两个项目仓库**。  
+> 版本：D1–D6 修订版（2026-12-24；含 interrupted 占用、reverify changeTime 边界、trustPolicy 内部可信边界）  
+> 状态：**已冻结并完成 D1–D6 修订（2026-12-24）；Phase 0 已按本稿实现纯策略/接口/测试；生产 TaskService/FileTaskStore/Worker 尚未实现，未进入 Phase 1**。  
 > 档案包含：文档一 ARCHITECTURE、文档二 TASK-LIFECYCLE、文档三 API-CONTRACT、文档四 PREDICTION-ENGINE。  
 > 已纳入 D1–D8、R1–R8 及全部补充规则与最终冻结规则。  
 > 配套文档（同目录）：`00_冻结说明与规则对照.md`、`02_Policy模块接口冻结.md`、`03_TaskStore接口冻结.md`、`04_MemoryTaskStore测试契约.md`、`05_测试类别与测试目标.md`、`06_Phase0文件清单.md`。
@@ -11,7 +11,7 @@
 # ARCHITECTURE — dsh-download-router / multiroute-dl 架构设计（Phase 0 修订稿）
 
 > 版本：Phase 0 设计修订稿（2026-12-24）  
-> 状态：**待确认的设计文档；未实现、未修改项目源码**。确认后再按 Phase 0 范围编写代码。  
+> 状态：**已冻结并完成 D1–D6 修订（2026-12-24）；Phase 0 已按本稿实现纯策略/接口/测试；生产 TaskService/FileTaskStore/Worker 尚未实现**。  
 > 口径：本文与 `TASK-LIFECYCLE.md`、`API-CONTRACT.md`、`PREDICTION-ENGINE.md` 配套；已纳入 R1–R8 决策与舰长第 1–8 条补充规则。
 
 ## 1. 目标与边界
@@ -287,7 +287,7 @@ cleanup(opts) → Promise<{ removedTasks: string[], removedTempDirs: string[], s
 # TASK-LIFECYCLE — 任务生命周期、幂等、冲突与恢复设计（Phase 0 修订稿）
 
 > 版本：Phase 0 设计修订稿（2026-12-24）  
-> 状态：**待确认的设计文档；未实现、未修改项目源码**。  
+> 状态：**已冻结并完成 D1–D6 修订（2026-12-24）；Phase 0 已按本稿实现纯策略/接口/测试；生产 TaskService/FileTaskStore/Worker 尚未实现**。  
 > 配套：`ARCHITECTURE.md` / `API-CONTRACT.md` / `PREDICTION-ENGINE.md`。本文已纳入 R1–R8 及舰长第 1–8 条补充规则。
 
 ## 1. 术语与不变量
@@ -569,7 +569,7 @@ idempotencyKey = (sessionId, urlCanonical, destCanonical)
 # API-CONTRACT — 对外行为、参数、错误码与内部接口契约（Phase 0 修订稿）
 
 > 版本：Phase 0 设计修订稿（2026-12-24）  
-> 状态：**待确认的设计文档；未实现、未修改项目源码**。  
+> 状态：**已冻结并完成 D1–D6 修订（2026-12-24）；Phase 0 已按本稿实现纯策略/接口/测试；生产 TaskService/FileTaskStore/Worker 尚未实现**。  
 > 配套：`ARCHITECTURE.md` / `TASK-LIFECYCLE.md` / `PREDICTION-ENGINE.md`。Phase 0 只冻结对外行为/接口契约，不冻结内部存储技术实现细节。
 
 ## 1. 接口层次
