@@ -110,6 +110,20 @@ function taskSessionId(exec) {
 
 /* ───────────────────────── 下载任务 ───────────────────────── */
 
+const SENSITIVE_QUERY = /(token|secret|passw|passphrase|pwd|cookie|authorization|auth|signature|credential|session|key|(^|[_-])sig([_-]|$))/i;
+/** 面板/工具展示用 URL 脱敏：普通 URL 原样返回；不用于内部任务状态。 */
+export function redactUrlForDisplay(raw) {
+    if (typeof raw !== 'string' || raw === '') return raw;
+    let u;
+    try { u = new URL(raw); } catch { return raw.replace(/\/\/[^/@\s]+@/, '//***@'); }
+    let changed = false;
+    if (u.username !== '' || u.password !== '') { u.username = '***'; u.password = ''; changed = true; }
+    const keys = new Set();
+    for (const k of u.searchParams.keys()) if (SENSITIVE_QUERY.test(k)) keys.add(k);
+    for (const k of keys) { u.searchParams.set(k, '***'); changed = true; }
+    return changed ? u.toString() : raw;
+}
+
 export function fileNameFromUrl(url) {
     try {
         const u = new URL(url);
@@ -703,7 +717,7 @@ function summaryText(r) {
     }
     const lines = [`下载失败：${r.reason || r.error || '未知原因'}`];
     if (r.permission) lines.push(`宿主权限：${r.permission}`);
-    if (r.url) lines.push(`URL：${r.url}`);
+    if (r.url) lines.push(`URL：${redactUrlForDisplay(r.url)}`);
     if (r.suggestedDest) lines.push(`建议落盘：${r.suggestedDest}`);
     if (r.fastest) lines.push(`最快的一条：${r.fastest.route}（${r.fastest.kbps} KB/s）`);
     if (r.hint) lines.push(r.hint);
@@ -721,7 +735,7 @@ function panelSync(tasks, r, { url = '', exec } = {}) {
     if (!tasks || !r?.task_id) return;
     const rec = r.task || {};
     let t = tasks.get(r.task_id);
-    if (!t) t = tasks.create({ id: r.task_id, url: rec.request?.url || url, dest: rec.params?.destCanonical || r.path || previewDest({ url }, { destDir: '' }), sessionId: taskSessionId(exec) });
+    if (!t) t = tasks.create({ id: r.task_id, url: redactUrlForDisplay(rec.request?.url || url), dest: rec.params?.destCanonical || r.path || previewDest({ url }, { destDir: '' }), sessionId: taskSessionId(exec) });
     if (!t) return;
     const p = rec.progress || {};
     const update = {};
@@ -918,7 +932,7 @@ export function formatProbeText(url, r, fallbackPermission = '') {
     );
     const okCount = results.filter((x) => x.ok).length;
     const lines = [
-        `探测 ${url}`,
+        `探测 ${redactUrlForDisplay(url)}`,
         `分类 ${r.cls?.kind ?? 'unknown'}｜模式 ${r.env?.mode ?? '?'}｜代理 ${r.env?.proxy?.alive ? '在' : '不在'}｜候选 ${results.length} 条（可用 ${okCount} 条）`,
         `权限：${r.permission ?? fallbackPermission}`,
     ];
@@ -972,7 +986,7 @@ function makeProbeTool({ ctx, config, log }) {
                 return { text: `探测失败：${r.reason || r.error || '没有返回候选结果'}` };
             }
             const formatted = formatProbeText(url, r, describePermission(rt.permission));
-            log?.('info', `probe ${url} → ${formatted.okCount}/${formatted.total} 可用`);
+            log?.('info', `probe ${redactUrlForDisplay(url)} → ${formatted.okCount}/${formatted.total} 可用`);
             return { text: formatted.text };
         },
     };
@@ -1174,7 +1188,7 @@ export function apply(ctx, config) {
         if (!existsSync(candidate)) continue;
         const saved = readTaskHistory(candidate);
         if (!saved.length) continue;
-        const loaded = tasks.hydrate(saved);
+        const loaded = tasks.hydrate(saved.map((raw) => (raw && typeof raw.url === 'string' ? { ...raw, url: redactUrlForDisplay(raw.url) } : raw)));
         if (loaded) log('info', `已载入 ${loaded} 条历史下载任务（${candidate}）`);
         break;
     }

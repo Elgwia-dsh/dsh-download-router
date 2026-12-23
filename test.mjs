@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import {
     buildRuntime, permissionFromPolicy, permissionFromEnv, clampMode, describePermission, MODES,
     createTaskRegistry, fileNameFromUrl, apply, PROBE_TOOL,
-    readTaskHistory, writeTaskHistory, taskHistoryCandidates, formatProbeText,
+    readTaskHistory, writeTaskHistory, taskHistoryCandidates, formatProbeText, redactUrlForDisplay,
   CANCEL_TOOL,
 } from './dsh/index.js';
 
@@ -422,6 +422,16 @@ t('formatProbeText: 按层/速度排序并标出偏慢 / 失败 / 最快可用',
     });
     assert.match(none.text, /没有可用路径/);
     assert.match(none.text, /代理 不在/);
+});
+
+t('凭据脱敏：面板/探测展示隐藏 URL userinfo 与敏感查询值，普通 URL 保持原样', () => {
+    const raw = 'https://user:pass@example.com/a.bin?x=1&token=SECRET&sig=ABC';
+    const red = redactUrlForDisplay(raw);
+    assert.equal(red.includes('user'), false); assert.equal(red.includes('pass'), false); assert.equal(red.includes('SECRET'), false); assert.equal(red.includes('ABC'), false);
+    assert.match(red, /x=1/);
+    assert.equal(redactUrlForDisplay('https://example.com/a.bin?x=1'), 'https://example.com/a.bin?x=1');
+    const out = formatProbeText(raw, { permission: 'read-only', cls: {}, env: {}, results: [] });
+    assert.equal(out.text.includes('SECRET'), false); assert.equal(out.text.includes('user:pass'), false);
 });
 
 console.log(`${pass} passed, ${fail} failed`);
