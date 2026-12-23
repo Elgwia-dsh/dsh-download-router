@@ -1,5 +1,11 @@
 # Changelog
 
+## [Unreleased] — Phase 0（2026-12-24）
+
+### Changed
+
+- **`test-contract.mjs` 找不到内核时明确失败（exit 1）**：不再打印 skip 后以 exit 0 静默通过；设置 `DL_KERNEL_INDEX` 或把 `download-router` 放在旁边即可运行。已有 12 项权限契约测试保持不变。
+- Phase 0 仅调整测试契约的失败语义并补充记录；插件运行时代码（`dsh/index.js`、`client/client.js`）、`market/index.json`、`package.json` 均未修改。
 ## [1.2.2] — 2026-12-24
 
 补齐 dsh-plugin 社区插件市场收录所需的 README 声明与安装命令。

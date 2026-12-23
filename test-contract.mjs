@@ -6,7 +6,7 @@
  * 分别喂给插件 buildRuntime 与内核 resolveConfig，断言最终的允许根、落盘目录、
  * 数据目录一致——防止两端各写一遍权限收窄后再漂移。
  *
- * 内核不在本仓库里：找不到时跳过（本地开发默认放在旁边的 ../download-router）。
+ * 内核不在本仓库里：本地开发默认放在旁边的 ../download-router；找不到时明确失败（exit 1），不得静默跳过。
  */
 import assert from 'node:assert';
 import { existsSync, mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
@@ -23,8 +23,8 @@ const kernelCandidates = [
 ].filter(Boolean);
 const kernelPath = kernelCandidates.find((p) => existsSync(p));
 if (!kernelPath) {
-    console.log('skip 契约测试：找不到内核（设 DL_KERNEL_INDEX，或把 download-router 放到旁边）');
-    process.exit(0);
+    console.error('FAIL 契约测试：找不到内核（设 DL_KERNEL_INDEX，或把 download-router 放到旁边）');
+    process.exit(1);
 }
 const kernel = await import(pathToFileURL(resolve(kernelPath)).href);
 const { resolveConfig, permissionFromEnv } = kernel;
