@@ -6,10 +6,13 @@
  * 只测纯逻辑（权限天花板的裁定），不起 CLI、不联网、不落盘。
  */
 import assert from 'node:assert';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
     buildRuntime, permissionFromPolicy, permissionFromEnv, clampMode, describePermission, MODES,
-    createTaskRegistry, fileNameFromUrl,
+    createTaskRegistry, fileNameFromUrl, apply, PROBE_TOOL,
+    readTaskHistory, writeTaskHistory, taskHistoryCandidates, formatProbeText,
 } from './dsh/index.js';
 
 let pass = 0;
@@ -165,6 +168,30 @@ t('数据目录本来就在工作区内则保留', () => {
     });
 });
 
+t('白名单收窄到子目录时，数据目录也跟着搬进允许根', () => {
+    withEnv({}, () => {
+        const narrow = join(WS, '_downloads');
+        const rt = buildRuntime({ mode: 'workspace-write', workspaceRoot: WS }, {
+            dataDir: 'E:\\dsh-home\\data\\dsh-download-router',
+            security: { allowedDestRoots: [narrow] },
+        });
+        assert.deepEqual(rt.cfg.security.allowedDestRoots, [narrow]);
+        assert.equal(rt.cfg.dataDir, join(narrow, '.dsh-download-router'));
+    });
+});
+
+t('完整权限但白名单收窄时，数据目录也落在允许根内', () => {
+    withEnv({}, () => {
+        const narrow = 'D:\\下载';
+        const rt = buildRuntime({ mode: 'danger-full-access', workspaceRoot: WS }, {
+            destDir: narrow,
+            dataDir: 'E:\\elsewhere\\data',
+            security: { allowedDestRoots: [narrow] },
+        });
+        assert.equal(rt.cfg.dataDir, join(narrow, '.dsh-download-router'));
+    });
+});
+
 t('完整权限：配置白名单原样生效（不再叠加工作区）', () => {
     withEnv({}, () => {
         const rt = buildRuntime({ mode: 'danger-full-access', workspaceRoot: WS }, {
@@ -293,6 +320,106 @@ t('任务注册表：失败与修剪旧任务', () => {
     tasks.create({ url: 'https://example.com/c.bin' });
     assert.equal(tasks.list().length, 2);
     assert.equal(tasks.get(a.id), null);
+});
+
+t('任务历史：hydrate 把上次的 running 记为中断失败，完成项保留', () => {
+    let now = 5000;
+    const tasks = createTaskRegistry({ now: () => now, maxTasks: 10 });
+    const loaded = tasks.hydrate([
+        { id: 'old-running', url: 'https://example.com/a.bin', dest: 'D:/x/a.bin', state: 'running', phase: 'downloading', bytes: 10, total: 100, startedAt: 1000, updatedAt: 2000 },
+        { id: 'old-done', url: 'https://example.com/b.bin', dest: 'D:/x/b.bin', state: 'done', ok: true, phase: 'done', bytes: 200, total: 200, kbps: 50, route: 'node-proxy', startedAt: 1500, finishedAt: 2500 },
+        { id: 'old-failed', url: 'https://example.com/c.bin', state: 'failed', ok: false, error: 'HTTP 404', startedAt: 1600, finishedAt: 2600 },
+        { id: 'old-done', url: 'duplicate', state: 'done' },
+        { nope: true },
+    ]);
+    assert.equal(loaded, 3);
+    const interrupted = tasks.get('old-running');
+    assert.equal(interrupted.state, 'failed');
+    assert.equal(interrupted.ok, false);
+    assert.equal(interrupted.phase, 'failed');
+    assert.match(interrupted.error, /中断/);
+    assert.equal(interrupted.finishedAt, 5000);
+    const done = tasks.get('old-done');
+    assert.equal(done.state, 'done');
+    assert.equal(done.ok, true);
+    assert.equal(done.bytes, 200);
+    assert.equal(done.route, 'node-proxy');
+    const failed = tasks.get('old-failed');
+    assert.equal(failed.state, 'failed');
+    assert.equal(failed.error, 'HTTP 404');
+    assert.equal(tasks.activeCount(), 0);
+});
+
+t('任务历史：文件读写 + 损坏文件返回空', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dsh-dl-history-'));
+    const file = join(dir, 'tasks.json');
+    const tasks = createTaskRegistry({ now: () => 1000 });
+    const task = tasks.create({ url: 'https://example.com/a.bin', dest: 'D:/x/a.bin' });
+    tasks.finish(task.id, { ok: true, bytes: 10, kbps: 5, route: 'node-direct' });
+    assert.equal(writeTaskHistory(file, tasks.list()), true);
+    const saved = JSON.parse(readFileSync(file, 'utf8'));
+    assert.equal(saved.version, 1);
+    assert.equal(saved.tasks.length, 1);
+    assert.equal(readTaskHistory(file)[0].id, task.id);
+    const broken = join(dir, 'broken.json');
+    writeFileSync(broken, '{not json');
+    assert.deepEqual(readTaskHistory(broken), []);
+    assert.deepEqual(readTaskHistory(join(dir, 'missing.json')), []);
+    rmSync(dir, { recursive: true, force: true });
+});
+
+t('任务历史候选路径：配置数据目录优先且去重', () => {
+    const env = { DSH_HOME: 'E:\\\\dsh-home', DSH_WORKSPACE_ROOT: 'D:\\\\dsh工作区' };
+    const list = taskHistoryCandidates({ dataDir: 'X:\\\\data' }, env);
+    assert.equal(list[0], join('X:\\\\data', 'tasks.json'));
+    assert.ok(list.includes(join('E:\\\\dsh-home', 'data', 'dsh-download-router', 'tasks.json')));
+    assert.ok(list.includes(join('D:\\\\dsh工作区', '.dsh-download-router', 'tasks.json')));
+    assert.equal(new Set(list).size, list.length);
+    const dedup = taskHistoryCandidates({ dataDir: join('E:\\\\dsh-home', 'data', 'dsh-download-router') }, env);
+    assert.equal(dedup.filter((p) => p.toLowerCase() === join('E:\\\\dsh-home', 'data', 'dsh-download-router', 'tasks.json').toLowerCase()).length, 1);
+});
+
+t('apply 注册四个工具（含 download_probe）', () => {
+    withEnv({}, () => {
+        const names = [];
+        const ctx = {
+            logger() { /* noop */ },
+            tools: { register(tool) { names.push(tool.name); return () => {}; } },
+            effect() { /* noop */ },
+        };
+        apply(ctx, {});
+        assert.deepEqual(names, ['download', 'download_status', 'download_baseline', PROBE_TOOL]);
+        assert.equal(PROBE_TOOL, 'download_probe');
+    });
+});
+
+t('formatProbeText: 按层/速度排序并标出偏慢 / 失败 / 最快可用', () => {
+    const out = formatProbeText('https://example.com/a.bin', {
+        permission: 'danger-full-access（完整权限）',
+        cls: { kind: 'overseas', host: 'example.com' },
+        env: { mode: 'full', proxy: { alive: true } },
+        results: [
+            { tier: 1, route: 'node-direct', via: 'ghfast.top', ok: true, verdict: 'ok', kbps: 900, ratio: 1.1, baselineKbps: 800 },
+            { tier: 1, route: 'node-proxy', via: 'origin', ok: true, verdict: 'slow', kbps: 100, ratio: 0.12, baselineKbps: 800 },
+            { tier: 2, route: 'python-direct', via: 'origin', ok: false, verdict: 'fail', kbps: 0, error: 'HTTP 403' },
+            { tier: 1, route: 'node-direct', via: 'origin', ok: true, verdict: 'ok', kbps: 1200, ratio: null, small: true },
+        ],
+    }, 'fallback-perm');
+    assert.equal(out.okCount, 3);
+    assert.equal(out.total, 4);
+    assert.match(out.text, /候选 4 条（可用 3 条）/);
+    assert.match(out.text, /node-direct@ghfast\.top\s+900 KB\/s 基准 800 KB\/s（110%）\s+通过/);
+    assert.match(out.text, /node-proxy\s+100 KB\/s.*偏慢/);
+    assert.match(out.text, /python-direct\s+HTTP 403\s+失败/);
+    assert.match(out.text, /最快可用：node-direct（1200 KB\/s）/);
+    const none = formatProbeText('https://example.com/x', {
+        permission: 'read-only',
+        cls: { kind: 'unknown' },
+        env: { mode: 'sandbox', proxy: { alive: false } },
+        results: [{ tier: 1, route: 'node-direct', via: 'origin', ok: false, verdict: 'fail', error: 'timeout' }],
+    });
+    assert.match(none.text, /没有可用路径/);
+    assert.match(none.text, /代理 不在/);
 });
 
 console.log(`${pass} passed, ${fail} failed`);

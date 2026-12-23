@@ -18,7 +18,7 @@
  *   DL_ROUTER_CLI 环境变量 → node_modules/multiroute-dl → 并列目录 ../download-router
  */
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, unlinkSync, mkdirSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, unlinkSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -37,6 +37,7 @@ export const inject = ['tools'];
 export const DOWNLOAD_TOOL = 'download';
 export const STATUS_TOOL = 'download_status';
 export const BASELINE_TOOL = 'download_baseline';
+export const PROBE_TOOL = 'download_probe';
 
 export const MODES = Object.freeze(['read-only', 'workspace-write', 'danger-full-access']);
 
@@ -136,6 +137,50 @@ export function createTaskRegistry({ now = () => Date.now(), maxTasks = 30 } = {
         return snap(t);
     };
 
+    const finiteNonNeg = (v) => {
+        const n = Number(v);
+        return Number.isFinite(n) && n > 0 ? n : 0;
+    };
+
+    /** 从持久化文件里恢复历史任务；上次遗留下来的 running 一律记为中断失败。 */
+    const hydrate = (saved) => {
+        if (!Array.isArray(saved)) return 0;
+        const at = now();
+        const known = new Set(map.keys());
+        let added = 0;
+        for (const raw of saved) {
+            if (!raw || typeof raw !== 'object' || typeof raw.id !== 'string' || !raw.id || known.has(raw.id)) continue;
+            const wasRunning = raw.state === 'running';
+            const done = raw.state === 'done';
+            const task = {
+                id: raw.id,
+                url: String(raw.url ?? ''),
+                dest: String(raw.dest ?? ''),
+                state: wasRunning ? 'failed' : (done ? 'done' : 'failed'),
+                ok: wasRunning ? false : Boolean(raw.ok ?? done),
+                phase: wasRunning ? 'failed' : (typeof raw.phase === 'string' && raw.phase ? raw.phase : (done ? 'done' : 'failed')),
+                detail: '',
+                route: typeof raw.route === 'string' ? raw.route : '',
+                via: typeof raw.via === 'string' ? raw.via : '',
+                bytes: finiteNonNeg(raw.bytes),
+                total: finiteNonNeg(raw.total),
+                kbps: finiteNonNeg(raw.kbps),
+                startedAt: Number.isFinite(Number(raw.startedAt)) ? Number(raw.startedAt) : at,
+                updatedAt: at,
+                finishedAt: wasRunning ? at : (Number.isFinite(Number(raw.finishedAt)) ? Number(raw.finishedAt) : at),
+                error: wasRunning ? '宿主重启或插件重载，任务已中断' : (typeof raw.error === 'string' ? raw.error : ''),
+                sessionId: raw.sessionId ?? null,
+                degraded: Boolean(raw.degraded),
+                ms: Number.isFinite(Number(raw.ms)) ? Number(raw.ms) : null,
+            };
+            map.set(task.id, task);
+            known.add(task.id);
+            added++;
+        }
+        prune();
+        return added;
+    };
+
     return {
         create(input = {}) {
             const at = now();
@@ -167,11 +212,51 @@ export function createTaskRegistry({ now = () => Date.now(), maxTasks = 30 } = {
         },
         patch,
         finish,
+        hydrate,
         get(id) { const t = map.get(id); return t ? snap(t) : null; },
         list() { return [...map.values()].map(snap); },
         activeCount() { return [...map.values()].filter((t) => t.state === 'running').length; },
         clearFinished() { for (const [id, t] of map) if (t.state !== 'running') map.delete(id); },
     };
+}
+
+/** 读任务历史文件；不存在或损坏都返回空数组。 */
+export function readTaskHistory(file) {
+    try {
+        const data = JSON.parse(readFileSync(file, 'utf8'));
+        if (Array.isArray(data)) return data;
+        if (data && Array.isArray(data.tasks)) return data.tasks;
+    } catch { /* noop */ }
+    return [];
+}
+
+/** 原子写任务历史文件（临时文件 + 重命名）；失败只返回 false，不影响下载。 */
+export function writeTaskHistory(file, tasks) {
+    if (!file) return false;
+    try {
+        mkdirSync(dirname(file), { recursive: true });
+        const text = JSON.stringify({ version: 1, savedAt: Date.now(), tasks }, null, 2);
+        const tmp = `${file}.${process.pid}.tmp`;
+        writeFileSync(tmp, text, 'utf8');
+        try {
+            renameSync(tmp, file);
+        } catch {
+            try { unlinkSync(tmp); } catch { /* noop */ }
+            writeFileSync(file, text, 'utf8');
+        }
+        return true;
+    } catch { return false; }
+}
+
+/** 启动时按优先级找可读的任务历史文件（配置数据目录 → DSH_HOME → 工作区 → cwd）。 */
+export function taskHistoryCandidates(config, env = process.env) {
+    const out = [];
+    const add = (dir) => { if (dir) out.push(join(String(dir), 'tasks.json')); };
+    if (config?.dataDir) add(config.dataDir);
+    add(join(env.DSH_HOME || process.cwd(), 'data', 'dsh-download-router'));
+    if (env.DSH_WORKSPACE_ROOT) add(join(env.DSH_WORKSPACE_ROOT, '.dsh-download-router'));
+    add(join(process.cwd(), '.dsh-download-router'));
+    return [...new Set(out)];
 }
 
 function previewDest(args, cfg) {
@@ -323,12 +408,6 @@ export function buildRuntime(policy, config) {
         || process.env.DSH_WORKSPACE_ROOT
         || process.cwd();
 
-    // 数据目录（基准/历史/临时交接）必须住在天花板内，否则退到工作区里自建。
-    let dataDir = c.dataDir || join(process.env.DSH_HOME || process.cwd(), 'data', 'dsh-download-router');
-    if (canWrite && !permission.writableRoots.some((r) => inside(dataDir, r))) {
-        dataDir = join(workspaceRoot, '.dsh-download-router');
-    }
-
     // 配置里的白名单只能收窄：天花板外的根直接丢掉。
     const declared = (c.security?.allowedDestRoots ?? []).filter(Boolean).map(String);
     const narrowed = declared.filter((r) => permission.writableRoots.some((b) => inside(r, b)));
@@ -354,6 +433,14 @@ export function buildRuntime(policy, config) {
                 : staleWhitelist
                     ? unique([workspaceRoot, ...narrowed])
                     : narrowed;
+    }
+
+    // 数据目录（基准/历史/临时交接）必须住在「最终允许根」内，与内核 writeRoots 的判定保持一致；
+    // 否则退到工作区（工作区不在允许根内时用第一个允许根）下的 .dsh-download-router。
+    let dataDir = c.dataDir || join(process.env.DSH_HOME || process.cwd(), 'data', 'dsh-download-router');
+    if (canWrite && !allowed.some((r) => inside(dataDir, r))) {
+        const base = allowed.some((r) => inside(workspaceRoot, r)) ? workspaceRoot : (allowed[0] ?? workspaceRoot);
+        dataDir = join(base, '.dsh-download-router');
     }
 
     const warnings = [];
@@ -446,6 +533,23 @@ export function clampMode(requested, permission) {
 /* ───────────────────────── CLI 调用 ───────────────────────── */
 
 /**
+ * 超时后连同子进程一起结束：
+ * Windows 上 child.kill() 只结束 CLI 自己，正在跑的 curl / wget / python 会变成孤儿进程；
+ * 用 taskkill /T 杀整棵进程树，失败再退回 child.kill()。
+ */
+function killProcessTree(child) {
+    if (!child) return;
+    if (process.platform === 'win32' && child.pid) {
+        try {
+            const killer = spawn('taskkill', ['/pid', String(child.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true });
+            killer.on('error', () => { try { child.kill(); } catch { /* noop */ } });
+            return;
+        } catch { /* 退回 child.kill */ }
+    }
+    try { child.kill('SIGKILL'); } catch { /* noop */ }
+}
+
+/**
  * @param {'file'|'stdout'} capture
  *   file   —— 配置与结果都走临时文件（下载/测速本来就要落盘）。
  *   stdout —— 配置走 DL_CONFIG_JSON、结果走 stdout，一个临时文件都不建（只读也能查状态）。
@@ -488,12 +592,18 @@ function runCli(args, cfg, timeoutMs, { capture = 'file', extraEnv } = {}) {
             };
         }
 
-        const p = spawn(process.execPath, [CLI, ...argv], {
-            stdio: ['ignore', capture === 'stdout' ? 'pipe' : 'ignore', 'ignore'],
-            windowsHide: true,
-            cwd: dirname(CLI),
-            env,
-        });
+        let p;
+        try {
+            p = spawn(process.execPath, [CLI, ...argv], {
+                stdio: ['ignore', capture === 'stdout' ? 'pipe' : 'ignore', 'ignore'],
+                windowsHide: true,
+                cwd: dirname(CLI),
+                env,
+            });
+        } catch (e) {
+            cleanup();
+            return resolvePromise({ ok: false, error: String(e?.message || e) });
+        }
 
         let out = '';
         if (capture === 'stdout' && p.stdout) {
@@ -503,7 +613,7 @@ function runCli(args, cfg, timeoutMs, { capture = 'file', extraEnv } = {}) {
 
         const finish = (data) => { cleanup(); resolvePromise(data); };
         const timer = setTimeout(() => {
-            try { p.kill(); } catch { /* noop */ }
+            killProcessTree(p);
             finish({ ok: false, error: `CLI 超时（${timeoutMs} ms）`, timedOut: true });
         }, timeoutMs);
 
@@ -544,6 +654,7 @@ function summaryText(r) {
             `大小 ${fmtBytes(r.bytes)}｜平均 ${r.kbps} KB/s｜路径 ${r.route}${r.via && r.via !== 'origin' ? '（镜像 ' + r.via + '）' : ''}｜第 ${r.tier} 级｜用时 ${(r.ms / 1000).toFixed(1)}s`,
         ];
         if (r.degraded) lines.push(`⚠ 降级：${r.note || '所有路径都低于基准，按兜底线硬下'}`);
+        else if (r.lastResort && r.note) lines.push(`ℹ ${r.note}`);
         if (r.sha256) lines.push(`sha256 ${r.sha256}`);
         return lines.join('\n');
     }
@@ -562,6 +673,10 @@ function sessionIdOf(exec) {
 }
 
 function makeDownloadTool({ ctx, config, log, tasks }) {
+    const persistTasks = (dataDir) => {
+        if (!tasks || !dataDir) return;
+        try { writeTaskHistory(join(dataDir, 'tasks.json'), tasks.list()); } catch { /* 持久化失败不影响下载 */ }
+    };
     return {
         name: DOWNLOAD_TOOL,
         description:
@@ -613,6 +728,7 @@ function makeDownloadTool({ ctx, config, log, tasks }) {
                 dest: previewDest(args, rt.cfg),
                 sessionId: sessionIdOf(exec),
             });
+            if (task) persistTasks(rt.cfg.dataDir);
             let progressFile = '';
             let pollTimer = null;
             if (task) {
@@ -683,10 +799,78 @@ function makeDownloadTool({ ctx, config, log, tasks }) {
                         kbps: 0,
                     });
                 }
+                persistTasks(rt.cfg.dataDir);
             }
             log?.('info', `download ${url} → ${r.ok ? r.route : 'fallback'} (${r.kbps ?? 0} KB/s)`);
             const text = [summaryText(r), ...(rt.warnings ?? []).map((w) => `⚠ ${w}`)].join('\n');
             return { text, ok: Boolean(r.ok), path: r.path ?? r.suggestedDest ?? '' };
+        },
+    };
+}
+
+/** 把内核 --probe 的 JSON 结果排版成给模型看的多行摘要（纯函数，可单测）。 */
+export function formatProbeText(url, r, fallbackPermission = '') {
+    const results = r.results.slice().sort(
+        (a, b) => (Number(a.tier) || 0) - (Number(b.tier) || 0) || (Number(b.kbps) || 0) - (Number(a.kbps) || 0),
+    );
+    const okCount = results.filter((x) => x.ok).length;
+    const lines = [
+        `探测 ${url}`,
+        `分类 ${r.cls?.kind ?? 'unknown'}｜模式 ${r.env?.mode ?? '?'}｜代理 ${r.env?.proxy?.alive ? '在' : '不在'}｜候选 ${results.length} 条（可用 ${okCount} 条）`,
+        `权限：${r.permission ?? fallbackPermission}`,
+    ];
+    for (const x of results) {
+        const verdict = x.verdict === 'slow' ? '偏慢' : (x.verdict === 'fail' ? '失败' : '通过');
+        const base = x.baselineKbps ? ` 基准 ${Math.round(x.baselineKbps)} KB/s（${Math.round((x.ratio ?? 0) * 100)}%）` : '';
+        const speed = x.ok ? `${Math.round(Number(x.kbps) || 0)} KB/s` : (x.error || '不可用');
+        const flags = [verdict, x.small ? '小文件' : ''].filter(Boolean).join(' ');
+        lines.push(`  ${String(x.tier).padStart(2)}级 ${x.route}${x.via && x.via !== 'origin' ? '@' + x.via : ''}  ${speed}${base}  ${flags}`);
+    }
+    const best = results.filter((x) => x.ok && x.verdict === 'ok').sort((a, b) => (Number(b.kbps) || 0) - (Number(a.kbps) || 0))[0];
+    lines.push(best
+        ? `最快可用：${best.route}${best.via && best.via !== 'origin' ? '@' + best.via : ''}（${Math.round(Number(best.kbps) || 0)} KB/s）`
+        : '没有可用路径。');
+    return { text: lines.join('\n'), okCount, total: results.length };
+}
+
+function makeProbeTool({ ctx, config, log }) {
+    return {
+        name: PROBE_TOOL,
+        description:
+            '只探测不下载：对每条可用路径 × 镜像候选各试取一小段测速，返回各候选的可用性、速度、与基准的比值。'
+            + '排障、选镜像、验证某条网络通不通时用它；不落盘目标文件（只读会话也能用，不写基准）。',
+        parameters: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+                url: { type: 'string', description: '要探测的 URL（http/https 直链）。' },
+                refresh: { type: 'boolean', description: '可选：先重测基准（需要可写会话；只读会话不写基准）。' },
+            },
+            required: ['url'],
+        },
+        output: {
+            schema: { type: 'object', additionalProperties: false, properties: { text: { type: 'string' } }, required: ['text'] },
+            render(_a, v) { return [{ type: 'text', text: String(v?.text ?? '') }]; },
+        },
+        timeoutMs: 180_000,
+        async execute(args, exec) {
+            const url = String(args?.url ?? '');
+            if (!url) return { text: '缺少 url。' };
+            const rt = buildRuntime(hostPolicy(ctx, exec), config);
+            const cliArgs = ['--probe', url];
+            if (args?.refresh) cliArgs.push('--refresh');
+            const r = await runCli(cliArgs, rt.cfg, 180_000, { capture: 'stdout' });
+            if (!r || r.ok === false || r.blocked) {
+                const reason = r?.reason || r?.error || '未知错误';
+                const extra = r?.permission ? `\n宿主权限：${r.permission}` : '';
+                return { text: `探测失败：${reason}${extra}` };
+            }
+            if (!Array.isArray(r.results)) {
+                return { text: `探测失败：${r.reason || r.error || '没有返回候选结果'}` };
+            }
+            const formatted = formatProbeText(url, r, describePermission(rt.permission));
+            log?.('info', `probe ${url} → ${formatted.okCount}/${formatted.total} 可用`);
+            return { text: formatted.text };
         },
     };
 }
@@ -711,6 +895,7 @@ function makeStatusTool({ ctx, config }) {
             const t = r.env?.tools ?? {};
             const tools = Object.entries(t).map(([k, v]) => `${k}=${v ? 'ok' : '—'}`).join('  ');
             const lines = [
+                `版本：download-router ${r.version ?? '未知'}`,
                 `权限：${r.permission?.text ?? describePermission(rt.permission)}${rt.canWrite ? '' : '（只读：下载与测速会被拒绝）'}`,
                 `落盘目录：${rt.cfg.destDir ?? '（未配置，完整权限下用系统「下载」目录）'}`,
                 `落盘白名单：${rt.whitelist?.applied?.length ? rt.whitelist.applied.join('；') : '无'}`,
@@ -827,11 +1012,20 @@ export function apply(ctx, config) {
     log('info', `权限口径：${describePermission(permissionFor(ctx))}`);
 
     const tasks = createTaskRegistry();
+    for (const candidate of taskHistoryCandidates(config)) {
+        if (!existsSync(candidate)) continue;
+        const saved = readTaskHistory(candidate);
+        if (!saved.length) continue;
+        const loaded = tasks.hydrate(saved);
+        if (loaded) log('info', `已载入 ${loaded} 条历史下载任务（${candidate}）`);
+        break;
+    }
 
     for (const [tool, label] of [
         [makeDownloadTool({ ctx, config, log, tasks }), DOWNLOAD_TOOL],
         [makeStatusTool({ ctx, config }), STATUS_TOOL],
         [makeBaselineTool({ ctx, config }), BASELINE_TOOL],
+        [makeProbeTool({ ctx, config, log }), PROBE_TOOL],
     ]) {
         try {
             const dispose = ctx.tools.register(tool);

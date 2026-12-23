@@ -1,5 +1,45 @@
 # Changelog
 
+## [1.2.0] — 2026-12-23
+
+### Added
+
+- **`download_probe` 工具**：只探测不下载，排障 / 选镜像 / 验证网络时用。调用内核
+  `--probe <url>`，返回每条路径 × 镜像候选的可用性、速度、与基准的比值；支持
+  `refresh`（可写会话先重测基准，只读会话不写基准）。插件现在注册四个工具。
+- **任务历史持久化**：任务表最近 30 条写到当前会话数据目录的 `tasks.json`（原子写入，
+  失败不影响下载），插件启动时按「配置数据目录 → DSH_HOME → 工作区 → cwd」依次找回来；
+  上次遗留的 `running` 任务在重载后标记为失败（「宿主重启或插件重载，任务已中断」），
+  面板重启后仍能看到最近的下载记录。
+- `summaryText` 显示 BITS 兜底说明（`lastResort` + `note`）。
+
+### Changed
+
+- 依赖 `multiroute-dl` 提升到 `^1.0.5`（进度写盘节流、重定向逐跳校验、`.part` 清理、BITS 兜底）。
+- 新增契约测试 `test-contract.mjs`（12 项）：同一份 policy+config 同时喂给插件
+  `buildRuntime` 与内核 `resolveConfig`，断言 allowedDestRoots / destDir / dataDir /
+  权限模式完全一致，防止两端权限逻辑漂移。`npm test` 现在包含三套测试。
+- 自检 34 项（新增任务历史 hydrate / 文件读写 / 候选路径 / 四工具注册 / 探测结果排版）。
+
+## [1.1.2] — 2026-12-23
+
+### Fixed
+
+- **数据目录与最终允许根一致**：`buildRuntime` 先把白名单收窄/完整权限白名单算完，
+  再校验 `dataDir` 是否落在最终允许根内；不在就搬到工作区（工作区不在允许根内时用
+  第一个允许根）下的 `.dsh-download-router`。以前只对照宿主可写根，白名单收窄到子目录
+  时插件把临时交接文件写在外面、内核却把数据目录搬到里面，两边不一致。
+- **CLI 超时结束整棵进程树**：Windows 上 `child.kill()` 只结束 CLI 自身，正在跑的
+  curl / wget / python 会变成孤儿进程继续占用链接与带宽；超时改用 `taskkill /T /F`
+  结束整个进程树（失败再退回 `child.kill()`）。
+- **spawn 同步异常不再抛出**：`runCli` 里 `spawn` 抛错时转为 `{ ok:false, error }` 结果并清理临时文件。
+
+### Added
+
+- `download_status` 首行显示内核版本（`download-router <version>`），排障时一眼对账。
+- 依赖 `multiroute-dl` 提升到 `^1.0.4`（小文件判定、兜底 sha256 校验、`--no-mirrors` 等修复）。
+- 自检新增 2 项：白名单收窄时 `dataDir` 搬进允许根（受限会话与完整权限两种）。
+
 ## [1.1.1] — 2026-12-17
 
 ### Fixed

@@ -4,7 +4,7 @@
 
 A small DeepSeek Harness plugin that plugs in [download-router](https://github.com/Elgwia-dsh/download-router).
 
-It does not download anything itself. It gives the AI three extra tools and hands the work to that scheduler — the route picking, speed tests and retries all run there, so they cost no model reasoning and no tokens.
+It does not download anything itself. It gives the AI four extra tools and hands the work to that scheduler — the route picking, speed tests and retries all run there, so they cost no model reasoning and no tokens.
 
 This repository is the **DSH plugin**. The downloader itself lives in the `download-router` repository.
 
@@ -14,13 +14,14 @@ This repository is the **DSH plugin**. The downloader itself lives in the `downl
 > That is fixed in **1.0.3**; 1.0.2 and earlier install broken. Upgrade, or edit `name:` in
 > `node_modules/dsh-multiroute-dl/cordis.patch.yml` by hand (a reinstall overwrites it).
 
-## The three tools
+## The four tools
 
 | Tool | How to call it | What it does |
 | --- | --- | --- |
 | `download` | give a link; optionally a path, checksum, timeout, mode | picks the best route and downloads the file |
 | `download_status` | no arguments | shows the current mode, whether the proxy is up, which routes exist, and the last measured speeds |
 | `download_baseline` | optionally a mode | measures every route again |
+| `download_probe` | a URL, optionally `refresh` | probe without downloading: one small ranged read per available route/mirror, with speed and ratio to baseline; also works in read-only sessions |
 
 `download` also takes `special`: `ytdlp` for video pages, `git` for repositories.
 
@@ -34,7 +35,8 @@ Opening it shows a floating panel with current and recent download tasks, each l
 - phase (probing / measuring baseline / downloading / verifying) and route (with mirror tag)
 - final size, average speed, failure reason or degraded-download warning
 
-When a new download starts the panel opens automatically. The host keeps tasks in memory and the
+When a new download starts the panel opens automatically. The host records tasks (the latest 30 are
+persisted to `tasks.json` in the data directory, so they survive a host reload; tasks left running are marked interrupted) and the
 client polls the same-origin endpoint `GET /api/download-router/tasks`. Drag the panel header to
 move it; the `⟲` button resets the position. By default the panel anchors right below the
 “下载面板” button in the session header (both fullscreen and windowed).

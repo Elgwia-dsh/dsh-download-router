@@ -1,8 +1,8 @@
 {
   "name": "dsh-multiroute-dl",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "type": "module",
-  "description": "DSH 适配：把 download-router 的多路径下载调度暴露成 download / download_status / download_baseline 三个工具，并在会话头部提供实时下载任务面板（地址、路径、速度、进度）。内核在 download-router 包里，本包只做参数翻译与结果回传。",
+  "description": "DSH 适配：把 download-router 的多路径下载调度暴露成 download / download_status / download_baseline / download_probe 四个工具，并在会话头部提供实时下载任务面板（地址、路径、速度、进度，任务历史持久化）。内核在 download-router 包里，本包只做参数翻译与结果回传。",
   "keywords": [
     "deepseek",
     "harness",
@@ -37,7 +37,7 @@
     "LICENSE"
   ],
   "dependencies": {
-    "multiroute-dl": "^1.0.3"
+    "multiroute-dl": "^1.0.5"
   },
   "engines": {
     "node": ">=18",
@@ -58,6 +58,6 @@
     }
   },
   "scripts": {
-    "test": "node test.mjs && node test-client.mjs"
+    "test": "node test.mjs && node test-client.mjs && node test-contract.mjs"
   }
 }
