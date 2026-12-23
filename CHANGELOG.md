@@ -1,5 +1,20 @@
 # Changelog
 
+## [Unreleased] — Phase 1 核心架构（2026-12-24，进度）
+
+### Added
+
+- **持久任务链路**：插件 `download` 接入内核 `TaskService + 独立 Worker + FileTaskStore`，新增 `executionMode`（auto/sync/background）、`waitBudgetMs`（上限 840000ms，低于工具超时）、`checksum`（sha256/md5）、`verify`、`force`、`reverify`；旧参数与返回 `text/ok/path` 保持。
+- **`download_cancel` 工具**：按会话取消任务，终止 Worker 进程树并清理尝试产物；终态任务不变。
+- **`download_status` 扩展**：可选 `task_id`、`limit`、`offset`、`cursor`，只读查询本会话任务；原状态/路径表/近期任务信息保留。
+- **可信 reverify**：`reverify:true` 在同一只读句柄上流式重算摘要并检查前后文件身份；不下载、不新建、不改写文件；不匹配/变化/身份不可得 fail closed。
+- **凭据脱敏**：URL userinfo 与敏感查询参数在插件面板、旧历史 hydrate、探测展示、CLI 输出中脱敏；代理凭据改经环境变量/受限临时配置，不出现在 curl/wget/aria2c/yt-dlp/git/PowerShell argv。
+
+### Verified
+
+- 内核 `npm test`：225 passed, 0 failed；插件 `npm test`：62 passed, 0 failed。
+- 这是阶段进度：任务专属暂存目录、发布后崩溃补齐、资源限制、只读零系统临时写、真实样本预测等仍未完成，详见交付报告 `11_Phase1实施/Phase1实施与测试报告.md`；不宣称 Phase 1 全量验收通过。
+
 ## [Unreleased] — 前置安全修复（2026-12-24）
 
 ### Changed

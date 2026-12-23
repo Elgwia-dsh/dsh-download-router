@@ -18,16 +18,17 @@
 > 1.0.2 及以前装完是坏的，请升级，或者手动把 `node_modules/dsh-multiroute-dl/cordis.patch.yml`
 > 里的 `name:` 改成 `dsh-multiroute-dl`（重装会覆盖）。
 
-## 多出来的四个工具
+## 工具
 
 | 工具 | 怎么用 | 干什么 |
 | --- | --- | --- |
-| `download` | 给个链接，可选存哪、校验值、超时、模式 | 挑一条最好的路把它下下来 |
-| `download_status` | 不用参数 | 看看当前是什么模式、代理通不通、哪几条路能用、上次测速多少 |
+| `download` | 给个链接，可选存哪、校验值、超时、模式，以及 `executionMode`、`waitBudgetMs`、`verify`、`force`、`reverify` | 创建持久任务并由独立 Worker 执行；`background` 立即返回 `task_id`，`sync` 最多等待 `waitBudgetMs`，`auto` 在无可靠预测时保守转后台 |
+| `download_cancel` | `task_id` | 取消本会话任务（终止 Worker 进程树并清理尝试产物；终态任务不变） |
+| `download_status` | 不用参数，或可选 `task_id`、`limit`、`offset`、`cursor` | 查看当前模式/代理/路径/基准，并查询本会话任务详情或近期任务列表 |
 | `download_baseline` | 可选指定模式 | 重新量一遍所有路的速度 |
 | `download_probe` | 给个链接，可选 `refresh` | 只探测不下载：对每条可用路径 × 镜像候选试取一小段测速，看哪条通、多快、和基准的比值；只读会话也能用 |
 
-`download` 还有个 `special` 参数，填 `ytdlp` 下视频、填 `git` 拉仓库。
+`download` 还有个 `special` 参数，填 `ytdlp` 下视频、填 `git` 拉仓库。转后台或等待预算到期不会取消任务：用 `download_status(task_id=...)` 查进度，用 `download_cancel` 明确取消。同会话同 URL+目标的相同请求会复用活动任务或可复用 completed 任务并返回同一 `task_id`。`reverify:true` 只重新校验已有最终文件，不下载、不改写文件。URL userinfo 与敏感查询参数在历史、面板和工具文本中脱敏。
 
 ## 可视化下载面板
 

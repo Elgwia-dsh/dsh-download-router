@@ -20,16 +20,17 @@ This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repos
 > That is fixed in **1.0.3**; 1.0.2 and earlier install broken. Upgrade, or edit `name:` in
 > `node_modules/dsh-multiroute-dl/cordis.patch.yml` by hand (a reinstall overwrites it).
 
-## The four tools
+## Tools
 
 | Tool | How to call it | What it does |
 | --- | --- | --- |
-| `download` | give a link; optionally a path, checksum, timeout, mode | picks the best route and downloads the file |
-| `download_status` | no arguments | shows the current mode, whether the proxy is up, which routes exist, and the last measured speeds |
+| `download` | give a link; optionally a path, checksum, timeout, mode, `executionMode`, `waitBudgetMs`, `verify`, `force`, `reverify` | creates a durable task and runs it in an independent Worker; `background` returns `task_id` immediately, `sync` waits up to `waitBudgetMs`, `auto` conservatively falls back to background when no reliable estimate exists |
+| `download_cancel` | `task_id` | cancels a session-scoped task (stops the Worker process tree and cleans attempt artifacts; terminal tasks are unchanged) |
+| `download_status` | no arguments, or optional `task_id`, `limit`, `offset`, `cursor` | shows the current mode/proxy/routes/baseline, plus session-scoped task details or a recent-task list |
 | `download_baseline` | optionally a mode | measures every route again |
 | `download_probe` | a URL, optionally `refresh` | probe without downloading: one small ranged read per available route/mirror, with speed and ratio to baseline; also works in read-only sessions |
 
-`download` also takes `special`: `ytdlp` for video pages, `git` for repositories.
+`download` also takes `special`: `ytdlp` for video pages, `git` for repositories. A background task is not canceled when the tool call returns: poll `download_status(task_id=...)` and call `download_cancel` explicitly to stop it. The same session + URL + destination request reuses an active task or an eligible completed task and returns the same `task_id`. `reverify:true` re-hashes the existing final file without downloading or changing it. Credentials in URL userinfo or sensitive query parameters are redacted in history, panel and tool text.
 
 `download` refuses to overwrite an existing destination by default (the kernel returns `DESTINATION_EXISTS` without probing or writing). Move/remove the old target or choose another destination. The kernel CLI/library supports explicit `--overwrite`/`overwrite: true` for single files; the plugin tool does not expose that flag in this update.
 
