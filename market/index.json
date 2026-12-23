@@ -28,8 +28,8 @@
         "zh": "DSH 下载调度器"
       },
       "description": {
-        "en": "DeepSeek Harness plugin that adds three download tools: download, download_status and download_baseline. It picks the fastest working route among seven transports (node, python, curl, wget, aria2c, PowerShell, BITS) plus mirrors, skips a route for the current task when it runs 20% below its own measured baseline, and hands the link back to you when nothing works.",
-        "zh": "DeepSeek Harness 插件，多三个下载工具：download、download_status、download_baseline。在七种下载方式（node、python、curl、wget、aria2c、PowerShell、BITS）和镜像里挑最快又能用的那条；某条路比它自己上次测的慢 20%，这一轮直接跳过；全都不行就把链接和建议路径交回给你。"
+        "en": "DeepSeek Harness plugin that adds four download tools: download, download_status, download_baseline and download_probe. It picks the fastest working route among seven transports (node, python, curl, wget, aria2c, PowerShell, BITS) plus mirrors, skips a route for the current task when it runs 20% below its own measured baseline, and hands the link back to you when nothing works. Task history is persisted and download_probe tests routes without downloading.",
+        "zh": "DeepSeek Harness 插件，多四个下载工具：download、download_status、download_baseline、download_probe。在七种下载方式（node、python、curl、wget、aria2c、PowerShell、BITS）和镜像里挑最快又能用的那条；某条路比它自己上次测的慢 20%，这一轮直接跳过；全都不行就把链接和建议路径交回给你。任务历史持久化，download_probe 只探测不下载。"
       },
       "author": "Elgwia-dsh",
       "homepage": "https://github.com/Elgwia-dsh/dsh-download-router",
@@ -49,6 +49,18 @@
         "sortKeys": {}
       },
       "versions": [
+        {
+          "version": "1.2.0",
+          "publishTimestamp": 1798040554,
+          "source": {
+            "type": "git",
+            "url": "https://github.com/Elgwia-dsh/dsh-download-router",
+            "commit": "45df42b82928a4a0ba3500a896d86adc67da15fc"
+          },
+          "engines": {
+            "dsh": "^0.3.0-rc.1"
+          }
+        },
         {
           "version": "1.1.1",
           "publishTimestamp": 1797485163,
