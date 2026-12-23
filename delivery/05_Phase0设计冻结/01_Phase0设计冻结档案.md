@@ -219,7 +219,8 @@ update(taskId, patch, opts) → Promise<TaskRecord>
 //   f) 租约续期：patch 更新 lease/heartbeatAt；若 leaseOwner 提供，必须等于当前 owner（否则 LEASE_OWNED_BY_OTHER）；
 //      租约过期判定/接管由 recover 或受控 update 在 store 原子操作内完成，不允许两个有效 owner；
 //   g) 提供 leaseOwner 时只有当前 owner 可更新运行中任务（除 recover 专用的受控接管路径）；
-//   h) 版本检查/状态检查/写入必须原子，保证并发 update 仅一个成功。
+//   h) 版本检查/状态检查/写入必须原子，保证并发 update 仅一个成功；
+//   i) 终态（completed/failed/canceled）仅允许 artifact/verification/result 白名单字段更新（D4 统一）；state/params/lease/progress/error 等不可变。
 list(query?) → Promise<{ items: TaskRecord[], nextCursor?: string }>
 // query: { sessionId?, states?, idempotencyKey?, destinationClaim?, leaseExpiredBefore?, limit?, cursor? }
 // 默认调用必须带 sessionId（跨会话只允许显式授权的内部管理/测试路径）；按 (createdAt, taskId) 稳定排序分页。
@@ -228,23 +229,24 @@ delete(taskId, opts?) → Promise<void>
 // 只删任务记录/元数据，不删除用户最终文件；不删除仍被活跃任务占用的暂存目录（由 cleanup 负责）。
 recover(opts) → Promise<{ interrupted: string[], recoverable: string[], skipped: string[], corrupt: string[] }>
 // opts: { now: number, leaseTimeoutMs: number, workerId? }
-// 扫描非终态任务：有效未过期 lease → skipped（不抢占）；过期/缺失 owner → 原子转为 interrupted 再 recovering（或由调用方随后 claim）；
-// CAS 保证并发/多次 recover 只迁移一次、幂等；损坏记录进入 corrupt 并隔离，不得静默当成功/完成；
+// 扫描非终态任务：queued（等待调度器重入队）与 recovering（已在恢复中）跳过（skipped）；有效未过期 lease → skipped（不抢占）；
+// 执行态（inspecting/probing/running/verifying）lease 过期/缺失 owner 或 interrupted 无有效 lease → 单个原子受控恢复操作转为 recovering（语义等价于 interrupted→recovering；普通 update 不跳过 interrupted）；
+// 本次迁移任务同时列入 interrupted 与 recoverable；CAS 保证并发/多次 recover 只迁移一次、幂等；损坏记录进入 corrupt 并隔离，不得静默当成功/完成；
 // recover 不释放 interrupted/recovering 的 idempotencyKey/destinationClaim；仅任务进入终态（failed/canceled/completed）才原子释放占用；
 // 恢复中/中断任务的新请求不得绕过旧任务创建第二个任务。
 cleanup(opts) → Promise<{ removedTasks: string[], removedTempDirs: string[], skippedActive: string[], errors: Array<{taskId?, path?, message}> }>
 // opts: { now: number, retentionDays?: number, dryRun?: boolean }
 // 只清理超过保留期的终态任务记录与任务暂存目录；活跃任务不清理；**绝不删除用户最终下载文件**；
-// dryRun 只报告不修改；幂等。completed 复用 TTL（默认 30 天）只影响复用资格，不触发删除用户文件。
+// dryRun 只报告不修改；幂等。completed 复用 TTL（默认 30 天）只影响快速复用资格，不阻断 reverify，不触发删除用户文件。
 ```
 
 - `create`/`update` 的原子唯一性/ CAS 是接口契约的一部分，**任何实现（内存/文件/SQLite）都必须满足**；纯函数与契约测试在 Phase 0 验证这些语义，FileTaskStore 在 Phase 1 验证持久化实现满足同一契约。
-- `recover` 委托状态机迁移：非终态任务进入 `interrupted` → `recovering`；是否续传由 Worker 在 recovering 阶段检查资源身份/暂存文件决定（见 TASK-LIFECYCLE）。**interrupted/recovering 继续占用 `idempotencyKey` 与 `destinationClaim`**；只有最终进入终态才释放占用（成功 completed 或恢复失败 failed/取消 canceled）。新请求遇到 interrupted（尚未恢复）或 recovering 时不得创建第二任务/第二执行器；恢复失败进入 failed 后才允许创建新任务（受 `onConflict` 约束）。
+- `recover` 委托状态机迁移：`queued` 与 `recovering` 跳过；执行态过期/缺失 lease 或 interrupted 无有效 lease 的任务在受控原子恢复操作中转入 `recovering`（语义等价于 interrupted→recovering；普通 update 仍遵守迁移表）；本次迁移任务同时列入 `interrupted` 与 `recoverable`；是否续传由 Worker 在 recovering 阶段检查资源身份/暂存文件决定（见 TASK-LIFECYCLE）。**interrupted/recovering 继续占用 `idempotencyKey` 与 `destinationClaim`**；只有最终进入终态才释放占用（成功 completed 或恢复失败 failed/取消 canceled）。新请求遇到 interrupted（尚未恢复）或 recovering 时不得创建第二任务/第二执行器；恢复失败进入 failed 后才允许创建新任务（受 `onConflict` 约束）。
 - 错误码：`DUPLICATE_TASK_ID`、`DUPLICATE_ACTIVE_KEY`、`DESTINATION_CLAIM_CONFLICT`、`STALE_VERSION`、`STATE_CONFLICT`、`ILLEGAL_TRANSITION`、`LEASE_OWNED_BY_OTHER`、`TASK_NOT_TERMINAL`、`TASK_ALREADY_ACTIVE`、`TASK_RECOVERY_PENDING`、`STORE_CORRUPT`、`STORE_IO_ERROR` 等（API-CONTRACT 统一表）。
 
 ### 7.4 状态机（存储在 TaskStore 中强制执行合法迁移）
 
-`queued → inspecting → probing → running → verifying → completed`；任意非终态 → `failed / canceled / interrupted`；`interrupted → recovering → running（续传）| queued（安全重来）| failed / canceled`；终态（`completed/failed/canceled`）不可再迁移（新尝试/强制重下创建新任务或由明确 API 处理）。`publishing` 是 verifying 内的终末子步骤，不新增持久状态。详见 `TASK-LIFECYCLE.md`。
+`queued → inspecting → probing → running → verifying → completed`；任意非终态 → `failed / canceled / interrupted`；`interrupted → recovering → running（续传）| queued（安全重来）| failed / canceled`；终态（`completed/failed/canceled`）不可再迁移（新尝试/强制重下创建新任务或由明确 API 处理）；终态仅允许 `artifact`/`verification`/`result` 白名单字段更新。受控 `recover` 对执行态过期/缺失 lease 的接管等价于原子 `执行态→interrupted→recovering`（最终 `recovering`；`queued`/`recovering` 跳过），普通 `update` 不得跳过 `interrupted`。`publishing` 是 verifying 内的终末子步骤，不新增持久状态。详见 `TASK-LIFECYCLE.md`。
 
 ### 7.5 存储与并发边界
 
@@ -370,7 +372,7 @@ idempotencyKey = (sessionId, urlCanonical, destCanonical)
 - queued/inspecting/probing/running/verifying（active 执行态）同键：参数兼容 → 复用同一 `taskId`（按本次 `executionMode/waitBudgetMs` 等待/返回 accepted）；不一致 → `TASK_PARAMETER_CONFLICT`（携带 `taskId` 与差异字段），不新建第二任务、不修改原任务、不忽略新参数；
 - **recovering** 同键：兼容 → `await_recovery`（返回既有 `taskId`，status recovering；可等待/查询）；不一致 → `TASK_PARAMETER_CONFLICT`；绝不新建第二任务；force true → `reject` + `TASK_ALREADY_ACTIVE`；
 - **interrupted（尚未恢复）** 同键：兼容 → `await_recovery`（返回既有 `taskId`，status interrupted；TaskService 触发/加入恢复流程，不新建任务）；不一致 → `TASK_PARAMETER_CONFLICT`；force true → `reject` + `TASK_RECOVERY_PENDING`；绝不新建第二任务；
-- completed 同键：参数兼容、TTL 内、未 `force`、`refreshBaseline` 兼容（非 true）、复用条件通过 → 复用原 `taskId` 与结果；不满足 → 不复用；若创建新任务受 `onConflict` 约束（默认 fail 提示已存在及建议）；
+- completed 同键：常规快速复用需参数兼容、TTL 内、未 `force`、`refreshBaseline` 兼容（非 true）、复用条件通过 → 复用原 `taskId` 与结果；不满足 → 不复用；若创建新任务受 `onConflict` 约束（默认 fail 提示已存在及建议）。**`reverify:true` 例外（D1）：只重新校验已有文件，不受复用 TTL/复用关闭阻止，绝不得因 TTL 过期变成新任务/重新下载；`force:true` 或 `refreshBaseline:true` 与 `reverify:true` 同时出现 → `CONFLICTING_PARAMS` 拒绝；参数不兼容 → `TASK_PARAMETER_CONFLICT`（param_conflict），不新建任务（详见 `4.2/`5.3）。**
 - failed/canceled（终态）：原 key/claim 占用已释放 → 新建任务；
 - 并发：TaskStore `create` 对全部 `non-terminal` 做原子唯一约束（含 interrupted/recovering）+ 单写者队列；N 并发相同请求仅一个任务成功创建，其余看到非终态任务后复用/进入恢复/冲突；不可出现两个执行器写同一目标；
 - 旧 `tasks.json`（缺 session/key）仅历史展示，不参与复用；旧数据不删除。
@@ -417,6 +419,7 @@ idempotencyKey = (sessionId, urlCanonical, destCanonical)
   - 校验期间文件变化：见上，`ARTIFACT_CHANGED_DURING_VERIFICATION`，不返回 verified，不覆盖文件、不下载；
   - 无法可靠确认未变化/身份不可得：`ARTIFACT_IDENTITY_UNAVAILABLE`（status unverified，fail closed，不 verified）；无法读取/计算失败：`VERIFICATION_UNAVAILABLE`，不成功；
 - `reverify` 不改 `timeoutMs`/`onConflict` 等任务参数；只更新观测与事件；复用有效期 TTL 不因 reverify 自动延长（除非另行定义，本阶段不延长）。
+- **与 completed 复用 TTL 的关系（D1）**：`reverify:true` 只重新校验已经存在的最终文件，**不因复用 TTL 过期、`reuseCompleted:false` 或 `completedAt` 缺失而转为新任务或重新下载**；TTL 只限制快速复用，绝不阻断或改变 reverify。`reverify` 不删除/覆盖文件，也不延长 TTL。`reverify:true` 与 `force:true` 或 `refreshBaseline:true` 同时出现属于控制参数冲突，返回 `CONFLICTING_PARAMS`，不得转为下载/新任务。
 
 ## 5. completed 复用：文件身份、校验结果与 TTL（R5/R6 + 补充规则 3/4/7）
 
@@ -446,10 +449,10 @@ idempotencyKey = (sessionId, urlCanonical, destCanonical)
 
 ### 5.3 completed 复用判定顺序（TaskStore 单写者锁内；仅快照输入由上层取）
 
-1. 状态 `completed`、TTL 未过期、未 `force`、`refreshBaseline` 兼容且非 true、内容参数（url/dest/special/checksum/mirrors）兼容；
+1. 状态 `completed` 且内容参数（url/dest/special/checksum/mirrors）兼容。**若 `reverify:true`（D1）：TTL/复用开关、已存校验状态与历史身份 mismatch 均不得把请求转为新建/下载；`force:true` 或 `refreshBaseline:true` 同时出现 → `CONFLICTING_PARAMS` 拒绝；参数不兼容 → `TASK_PARAMETER_CONFLICT`；其余直接走第 4.2 节（reverify 候选，`evaluateCompletedReuse` 返回 `requiresReverify:true`）；TTL 不阻断、不延长。以下第 2–6 步仅适用于非 reverify 的快速复用。**
 2. 读取当前文件观测：不存在/非常规/符号链接 → 不复用（`ARTIFACT_MISSING`/`ARTIFACT_NOT_REGULAR`；绝不因此把历史 completed 当有效文件返回成功）；
-3. 若 `reverify:true` → 走第 4.2 节（不下载）；
-4. 否则快速身份检查：三项全匹配且 reliable → `identityCheck=match`；否则不得复用（mismatch/unavailable 均不通过；不可退化为仅 size/mtime 匹配）；
+3. TTL 未过期（默认 30 天可配；`<=0` 或 `reuseCompleted:false` 关闭快速复用）、未 `force`、`refreshBaseline` 非 true；否则不复用/按新任务处理（TTL 仅影响快速复用，不删文件）；
+4. 快速身份检查：三项全匹配且 reliable → `identityCheck=match`；否则不得复用（mismatch/unavailable 均不通过；不可退化为仅 size/mtime 匹配）；
 5. 校验要求兼容（见下）：请求的 `checksum/verify` 要求未被原任务校验记录满足 → 不复用（`REUSE_VERIFY_REQUIRED`；可提示显式 `reverify:true` 或新任务）；
 6. 全部通过 → 复用原 `taskId` 与结果（`reused:true`，`reuse` 详情；不重新下载）；否则不复用，按规则新建任务（受冲突策略约束）。
 
@@ -457,7 +460,7 @@ idempotencyKey = (sessionId, urlCanonical, destCanonical)
 - 原任务 `verification.status="verified"` 且 algo/expected 与当前请求规范化后一致 → 可满足请求的校验要求（`verify:"on-demand"` 与请求带同 checksum；或请求无 checksum 时原校验记录如实保留，不影响复用）；
 - 请求要求 checksum/verify 而原记录 `not_requested/computed/unverified/size_only` 或 algo/expected 不同 → 不满足（不复用，除非 `reverify:true` 显式重验且预期合法一致）；不能因为身份一致就忽略；
 - 原任务有校验记录而新请求无校验要求：复用可保留原 `verification` 状态展示，但不得把原 `computed` 当 `verified`；
-- 只有可信预期（request/upstream_official）的比对才可为 `verified`。
+- 只有可信预期（request/upstream_official）的比对才可为 `verified`。请求要求 `verify:"always"` 且无 checksum 时，已存 `computed`/`not_requested`/`unverified`/`size_only` 均不满足快速复用要求，必须为可信来源且 matched 的 `verified` 记录；否则不复用（需 `reverify:true` 或新任务）。
 
 ## 6. 冲突策略流水线（R1/R3/R4 + 补充规则 1）
 
@@ -536,8 +539,8 @@ idempotencyKey = (sessionId, urlCanonical, destCanonical)
 - Worker 仅同宿主（D3）；TaskStore `update` 以 CAS 原子领取：`expectedVersion` + `expectedStates:["queued"]`，patch 写入 `state:"inspecting"` 与 `owner/lease`；只有成功者执行。lease 包含 `workerId/pid/host/leaseUntil/heartbeatAt`；心跳定期用 `update` 续期（`leaseOwner` 必须匹配，否则 `LEASE_OWNED_BY_OTHER`）。
 - 心跳间隔/租约 TTL 可配置（初始建议如 TTL 15s/心跳 5s，需压测校准；Phase 1 实现）；过期判定基于注入时钟/ISO 时间，不依赖墙钟漂移假设。
 - 恢复扫描（启动/定期）：
-  1. 扫描 `tasks/*/state.json` 非终态；有有效未过期 lease 且 Worker 可确认存活 → 不接管；
-  2. lease 过期/宿主进程消失 → 原子转 `interrupted` → `recovering`（先取得任务所有权；单恢复者）；
+  1. 扫描 `tasks/*/state.json` 非终态；**`queued`（从未持有 Worker/无部分工作，由调度器重新入队）与 `recovering`（已在恢复中，重复 recover 幂等）直接跳过（skipped）**；有有效未过期 lease 且 Worker 可确认存活 → 不接管（skipped）；
+  2. `inspecting/probing/running/verifying` 中 lease 过期/缺失 owner，以及 `interrupted` 且无有效 lease 的任务 → 在单个原子受控恢复操作中转入 `recovering`（语义等价于 interrupted→recovering；普通 update 仍须遵守迁移表，不得跳过 interrupted）；先取得任务所有权、单恢复者；本次迁移任务同时列入 `interrupted` 与 `recoverable` 返回；
   3. 校验暂存文件/最终路径/资源身份（ETag/Last-Modified/Content-Length/Content-Range 一致性）；可安全续传 → `running` 续跑同一 `taskId`（不重下、不改路径/claim）；不可安全续传 → `queued` 安全重头（同 taskId，新 attempt，记录原因）或 `failed`；绝不把不一致字节拼接；恢复失败明确 `failed`，不得假报 running/completed；
   4. 已完成发布但未写终态 → 依据 `finalPath`/暂存/结果校验补齐 `completed`（幂等，不重复下载）；外部文件已存在/身份不符 → 不覆盖，按状态处理；
   5. 并发恢复/重复 `recover` 幂等（CAS）；损坏状态文件隔离 `corrupt` 并保留副本，不静默成功；
@@ -549,7 +552,7 @@ idempotencyKey = (sessionId, urlCanonical, destCanonical)
 ## 11. 清理、保留期与数据
 
 - `cleanup` 只清理超过 retention 的终态任务记录/事件/任务暂存目录；不清理活跃任务；**不删除用户下载的最终文件**；completed 复用 TTL（默认 30 天）与任务记录 retention 独立配置（默认均 30 天）。
-- TTL 过期仅使 completed 不可复用（按新任务处理），不删文件、不自动改用户文件；记录清理后同 key 请求变为新任务；旧 `tasks.json`/`history.jsonl`/`baseline.*.json` 只读兼容，不删除；`shards` 等无效键保留 deprecated（D7）。
+- TTL 过期仅使 completed 不可**快速复用**（普通新请求按新任务处理），**绝不阻断或改写 `reverify:true`**（reverify 只重验现有文件，不下载/不新建）；不删文件、不自动改用户文件；记录清理后同 key 请求变为新任务；旧 `tasks.json`/`history.jsonl`/`baseline.*.json` 只读兼容，不删除；`shards` 等无效键保留 deprecated（D7）。
 - 发布后崩溃一致性、暂存目录归属、`finalPath` 固定、重试路径一致性等详见第 6、10 节。
 
 ## 12. Phase 0 验证 vs Phase 1 生产验证（补充规则 8 + 冻结规则 4）
@@ -588,13 +591,13 @@ idempotencyKey = (sessionId, urlCanonical, destCanonical)
 | `sha256` | string（旧字段） | 无 | 等价 `{algo:"sha256", value}`；与 `checksum` 同给须规范化后一致，否则 `CONFLICTING_PARAMS` |
 | `verify` | `"on-demand" | "always"` | `"on-demand"` | 默认按需；有 checksum/可信上游 hash 时必校验（不被 on-demand 取消）；always 无预期时计算摘要但 `verified:false` 并说明缺少可信预期；非法值 `INVALID_ARGUMENT` |
 | `executionMode` | `"auto" | "sync" | "background"` | `"auto"` | 等待策略，不入任务参数指纹；sync 等待不超过 `waitBudgetMs` |
-| `waitBudgetMs` | 非负整数毫秒 | 配置默认建议 30000（可调） | **调用方等待预算**；≤工具上限（超限 `INVALID_ARGUMENT`/`WAIT_BUDGET_TOO_LARGE`）；不修改任务执行参数 |
+| `waitBudgetMs` | 非负整数毫秒 | 配置默认建议 30000（可调） | **调用方等待预算**；≤工具上限（超限 `INVALID_ARGUMENT`/`WAIT_BUDGET_TOO_LARGE`）；0 允许；**D6：sync 仍为 decision wait（effectiveWaitBudgetMs=0，上层不等待直接返回 accepted），auto 在 waitBudgetMs=0 时直接 decision background（reason zero_wait_budget）**；不修改任务执行参数 |
 | `timeoutMs` | 正整数毫秒 | 配置默认 600000 | **任务执行超时**（Worker 全程预算）；创建时冻结；active 参数不一致冲突；运行中不可改 |
 | `special` | `"ytdlp" | "git"` 或 null | null | null/空串归一 null；非法值 `INVALID_ARGUMENT` |
 | `mirrors` | boolean | 配置 `mirrors`（默认 true） | 有效值参与兼容判断 |
 | `refreshBaseline` | boolean | false | 触发型（见 TASK-LIFECYCLE 第 8 节）；纳入兼容判断；completed 新请求 true 不复用 |
-| `force` | boolean | false | 跳过 completed 复用并创建新任务；**不绕过默认 `onConflict:"fail"`**（目标存在仍按冲突策略返回 `DESTINATION_EXISTS`/建议或按显式 rename/overwrite 处理）；同键非终态任务不得绕过：queued/inspecting/probing/running/verifying/recovering → `TASK_ALREADY_ACTIVE`；**interrupted（尚未恢复，非 active 但非终态）→ `TASK_RECOVERY_PENDING`**；绝不创建第二个任务 |
-| `reverify` | boolean | false | 只重新验证已有 completed 文件，不下载/不建新任务；需可信预期（否则 `CHECKSUM_REQUIRED`）；校验前后必须检查文件身份（同只读句柄 fstat + 路径 lstat；presence=regular_file、reliable、size/mtimeMs/fileId/changeTimeMs(如 ctime) 前后可靠一致、handleMatchesPath；保留平台可靠支持的额外变更时间）；期间变化返回 `ARTIFACT_CHANGED_DURING_VERIFICATION` 且绝不 `verified:true`；无法可靠确认未变化/身份或 changeTime 不可得必须 fail closed（`ARTIFACT_IDENTITY_UNAVAILABLE`/`unverified`）；Phase 1 实现要求，Phase 0 不实现文件锁/真实校验链路 |
+| `force` | boolean | false | 跳过 completed 快速复用并创建新任务（**与 `reverify:true` 同时出现 → `CONFLICTING_PARAMS`，不得转为新建/下载**）；**不绕过默认 `onConflict:"fail"`**（目标存在仍按冲突策略返回 `DESTINATION_EXISTS`/建议或按显式 rename/overwrite 处理）；同键非终态任务不得绕过：queued/inspecting/probing/running/verifying/recovering → `TASK_ALREADY_ACTIVE`；**interrupted（尚未恢复，非 active 但非终态）→ `TASK_RECOVERY_PENDING`**；绝不创建第二个任务 |
+| `reverify` | boolean | false | 只重新验证已有 completed 文件，不下载/不建新任务；**D1：复用 TTL 过期/关闭不阻断、绝不转为新建/下载；与 `force:true` 或 `refreshBaseline:true` 同时出现 → `CONFLICTING_PARAMS` 拒绝**；需可信预期（否则 `CHECKSUM_REQUIRED`）；校验前后必须检查文件身份（同只读句柄 fstat + 路径 lstat；presence=regular_file、reliable、size/mtimeMs/fileId/changeTimeMs(如 ctime) 前后可靠一致、handleMatchesPath；保留平台可靠支持的额外变更时间）；期间变化返回 `ARTIFACT_CHANGED_DURING_VERIFICATION` 且绝不 `verified:true`；无法可靠确认未变化/身份或 changeTime 不可得必须 fail closed（`ARTIFACT_IDENTITY_UNAVAILABLE`/`unverified`）；Phase 1 实现要求，Phase 0 不实现文件锁/真实校验链路 |
 | `sessionId`（非模型参数） | 宿主/调用方身份 | 由适配器传入 | 会话隔离/幂等键组成部分；核心不依赖 DSH 类型 |
 | `parentTaskId`（可选内部） | string | null | 仅追溯（force/重试等），不参与键 |
 
@@ -662,7 +665,7 @@ effective = resolveConflictRequest({ onConflict?, overwrite?, configDefault? })
 - **HTTPS 本身不等于可信**；无法确认官方来源/精确产物绑定、来源不在可信配置白名单、或由下载来源/适配器自行声称官方身份/信任等级的 hash 一律 `upstream_unverified`，不用于声明校验成功。**trustPolicy 只由核心内部从可信本地配置或代码内置受信默认值加载**：它不是外部请求参数（工具/API schema 不接受），不是适配器能提供或覆盖的配置；绝不从下载请求参数、远端响应/页面/元数据或适配器配置读取/合并。适配器只能提供 provenance 事实，信任等级由核心 policy 对照内部 trustPolicy 判定，适配器不得自报/写入 `trustLevel`/`official`。
 - `verify` 语义：请求/可信上游有预期 → 必校验；默认 `on-demand` 且无可信预期 → 不计算哈希（`status:"not_requested"`、`verified:false`）；`verify:"always"` 且无可信预期 → 计算默认 sha256（`status:"computed"`、`verified:false`，并在消息/字段明确“缺少可信预期哈希，无法完成预期哈希验证”）；`status:"size_only"` 永不 `verified`；不匹配 → 任务 `failed`（`CHECKSUM_MISMATCH`），不发布、不报成功。
 - 流式哈希：Phase 1 实现对任务暂存文件用流式读取/写入（例如 `createReadStream/createHash` 或下载时增量 hash），不得把整个文件读入内存；Phase 0 仅纯函数策略（算法规格/计划/比较/格式化），不做文件 IO。
-- `reverify:true`：只对已有 completed 任务的当前最终文件重新计算摘要并与可信预期比对，不下载/不重新发布/不创建新任务；**校验前、校验后都必须取得可靠文件身份**：同一只读句柄 `fstat` + 路径 `lstat` 一致（`handleMatchesPath`），presence=regular_file、reliable、fileIdAvailable、changeTimeAvailable（记录平台可靠支持的额外变更时间如 ctime），size/mtimeMs/fileId/changeTimeMs 前后全部一致；期间任一变化 → `ARTIFACT_CHANGED_DURING_VERIFICATION`、`verification.status="unverified"`，绝不 `verified:true`；无法可靠确认未变化/身份或 changeTime 不可得/句柄与路径不一致 → fail closed `ARTIFACT_IDENTITY_UNAVAILABLE`（status unverified，不 verified）；仅 Phase 1 实现要求，Phase 0 不实现文件锁或真实校验链路；详见 TASK-LIFECYCLE 第 4.2 节。
+- `reverify:true`：只对已有 completed 任务的当前最终文件重新计算摘要并与可信预期比对，不下载/不重新发布/不创建新任务；**校验前、校验后都必须取得可靠文件身份**：同一只读句柄 `fstat` + 路径 `lstat` 一致（`handleMatchesPath`），presence=regular_file、reliable、fileIdAvailable、changeTimeAvailable（记录平台可靠支持的额外变更时间如 ctime），size/mtimeMs/fileId/changeTimeMs 前后全部一致；期间任一变化 → `ARTIFACT_CHANGED_DURING_VERIFICATION`、`verification.status="unverified"`，绝不 `verified:true`；无法可靠确认未变化/身份或 changeTime 不可得/句柄与路径不一致 → fail closed `ARTIFACT_IDENTITY_UNAVAILABLE`（status unverified，不 verified）；仅 Phase 1 实现要求，Phase 0 不实现文件锁或真实校验链路；**D1：`reverify:true` 不因复用 TTL 过期/`reuseCompleted:false`/`completedAt` 缺失而转为新建/下载，TTL 只限制快速复用、不延长；与 `force:true` 或 `refreshBaseline:true` 同时出现 → `CONFLICTING_PARAMS` 拒绝**；详见 TASK-LIFECYCLE 第 4.2 节。
 
 ### 5.3 校验结果结构（与 artifact 身份观测分离）
 
@@ -702,12 +705,12 @@ effective = resolveConflictRequest({ onConflict?, overwrite?, configDefault? })
 - 活跃执行态（queued/inspecting/probing/running/verifying）同键兼容 → 复用同一 `taskId`（不创建第二任务/执行器）；参数不一致 → `TASK_PARAMETER_CONFLICT`（返回差异字段与 `taskId`，不静默复用/忽略）。
 - **recovering** 同键兼容 → `await_recovery`（返回既有 `taskId`/status recovering，不新建）；不一致 → `TASK_PARAMETER_CONFLICT`；force → `TASK_ALREADY_ACTIVE`。
 - **interrupted（尚未恢复）** 同键兼容 → `await_recovery`（返回既有 `taskId`/status interrupted，TaskService 触发/加入恢复，不新建）；不一致 → `TASK_PARAMETER_CONFLICT`；force → `TASK_RECOVERY_PENDING`；不得绕过旧任务直接创建第二个任务。
-- completed 同键兼容且文件身份/校验要求/ TTL 通过 → 复用结果（`reused:true`）；否则不复用 → 新任务（受 `onConflict` 约束）。
+- completed 同键兼容且文件身份/校验要求/TTL 通过 → 快速复用结果（`reused:true`）；否则不复用 → 新任务（受 `onConflict` 约束）。**`reverify:true` 例外（D1）：只重新校验已有文件，即使 TTL 过期/复用关闭也不得转为新任务/下载；`force:true` 或 `refreshBaseline:true` 与 reverify 冲突 → `CONFLICTING_PARAMS`；参数不兼容 → `TASK_PARAMETER_CONFLICT`，不新建任务。**
 - failed/canceled（终态）→ 新任务（终态释放占用）。
 - `force:true` → 跳过 completed 复用并创建新任务；**不绕过默认 `onConflict:"fail"` 或显式冲突策略**：目标已存在按 `onConflict` 处理（默认 fail 返回 `DESTINATION_EXISTS`；只有显式 `overwrite:true`/`onConflict:"overwrite"`（仅文件）或 `rename` 才允许对应行为）；同键非终态任务不能绕过：queued/inspecting/probing/running/verifying/recovering → `TASK_ALREADY_ACTIVE`；interrupted → `TASK_RECOVERY_PENDING`。
-- `reverify:true` → 只重新验证已有文件，不下载、不建新任务；校验前后身份/changeTime 检查（见 5.2）。
+- `reverify:true` → 只重新验证已有文件，不下载、不建新任务；校验前后身份/changeTime 检查（见 5.2）；**TTL 过期/复用关闭不阻断、不转为 create_new（D1）**；与 `force:true`/`refreshBaseline:true` 冲突返回 `CONFLICTING_PARAMS`（见 4.2/5.3、TASK-LIFECYCLE 4.2）。
 - `refreshBaseline:true` → 触发型，纳入兼容；不复用 completed。
-- completed 快速身份检查 = `size + mtime + fileId` 三项全部匹配且可靠；fileId 不可得 → 不得快速复用、不得伪造；身份检查≠SHA-256 校验；校验要求不兼容 → 不复用（除非显式 reverify 且预期合法）；TTL 默认 30 天可配/可关闭，过期不删文件。
+- completed 快速身份检查 = `size + mtime + fileId` 三项全部匹配且可靠；fileId 不可得 → 不得快速复用、不得伪造；身份检查≠SHA-256 校验；校验要求不兼容 → 不复用（除非显式 reverify 且预期合法）；TTL 默认 30 天可配/可关闭，过期不删文件且不阻断 reverify；请求要求 `verify:"always"` 时已存 `computed` 不能替代 `verified`。
 
 ## 8. 结果 Schema（结构化 + 旧字段兼容）
 
@@ -862,13 +865,13 @@ confidence = f(sampleCount, speedCV, totalKnown, recentSwitches, sourceType, age
 
 | 预计总耗时 T_total（秒） | 初始策略（auto） |
 | --- | --- |
-| 0–15（`syncMaxSeconds` 默认 15） | 倾向同步：需 `confidence ≥ minConfidence` 且 `waitBudgetMs` 覆盖 `T_total + 安全余量` |
-| 15–45（`asyncMinSeconds` 默认 45） | 弹性：置信度高且等待预算覆盖→sync；否则 background |
+| 0–15（`config.prediction.syncMaxSeconds` 默认 15） | 倾向同步：需 `confidence ≥ config.prediction.minConfidenceForSync` 且 `waitBudgetMs` 覆盖 `T_total + config.prediction.safetyMarginSeconds` |
+| 15–45（`config.prediction.asyncMinSeconds` 默认 45） | 弹性：置信度高且等待预算覆盖→sync；否则 background |
 | >45 | 倾向后台（返回 accepted + task_id） |
 | 无法可靠预测（total 未知/样本不足/置信度低） | 先做短探测（在等待预算/任务超时内）；仍不确定 → background |
 
-- 阈值/最小置信度/安全余量全部配置化，不硬编码；“预计时间短但置信度低 → 倾向后台”，“预计时间接近阈值 → 结合剩余等待预算”。
-- 用户明确 `sync`：在 `waitBudgetMs` 内等待，预算到期自动返回 `accepted` + 同一 `task_id`（任务继续，不重下）；`background` 立即 accepted；`auto` 用上表/接口实现。
+- 阈值/最小置信度/安全余量全部配置化，不硬编码；**D3 统一配置 schema：全部预测相关配置位于 `config.prediction.*`**（`syncMaxSeconds`、`asyncMinSeconds`、`minConfidenceForSync`、`safetyMarginSeconds` 等），`waitBudgetMs`/`timeoutMs`/`limits`/`clampWaitBudget` 保持在顶层；“预计时间短但置信度低 → 倾向后台”，“预计时间接近阈值 → 结合剩余等待预算”。
+- **D6 零等待预算边界**：用户明确 `sync` 时始终为 decision wait，`waitBudgetMs=0` 时 `effectiveWaitBudgetMs=0`（上层不等待，直接返回 `accepted` + 同一 `task_id`，任务继续、不取消/不重启）；`background` 立即 accepted；`auto` 在 `waitBudgetMs=0` 时直接 `decision:background, reason:zero_wait_budget`（立即 accepted，不做估算/置信度判定），其余用上表/接口实现。
 - `sync→background` 不变量：不创建新任务/新 `task_id`、不重启 Worker、不丢弃已有进度/暂存文件、不重复下载/启动第二执行器；只是调用方停止等待并收到 accepted（TASK-LIFECYCLE/ARCHITECTURE 约束）。
 
 ### 5.3 动态重估
@@ -882,18 +885,18 @@ confidence = f(sampleCount, speedCV, totalKnown, recentSwitches, sourceType, age
 | 配置 | 初始参考值 | 说明 |
 | --- | --- | --- |
 | `prediction.enabled` | true（Phase 2 生效；Phase 1 可仅接口） | 关闭时降级为保守策略（或按 executionMode/wait 预算） |
-| `syncMaxSeconds` | 15 | 短耗时同步倾向阈值（可配置，不是硬编码） |
-| `asyncMinSeconds` | 45 | 长耗时后台倾向阈值（可配置） |
-| `minConfidenceForSync` | 建议 0.7（待校准） | 同步所需最低置信度 |
-| `waitBudgetMs` | 30000（可配置） | 调用方等待预算默认值；工具上限需 ≥该值 + 余量 |
-| `timeoutMs`（任务） | 600000 | 任务执行超时默认值（与等待预算分离） |
-| `ewmaAlphaNow` | 0.25（待校准） | 当前任务速度 EWMA |
-| `ewmaAlphaHistory` | 0.15（待校准） | 历史速度 EWMA |
-| `statsHalfLifeDays` | 7 | 分组样本时间衰减（Phase 2） |
-| `verifyBytesPerSecEstimate` | 实测/历史校准，初始保守值 | 校验耗时估算（仅需校验时计入）；不编造性能提升 |
-| `retryOverheadEstimate` | 按历史可重试错误率估算；无数据为 0/保守 | `T_retry_expected` |
-| `safetyMarginSeconds` | 可配置（如 2s） | sync 等待预算安全余量 |
-| `lowSpeedRatio` / `lowSpeedSeconds` | 0.5 / 15（Phase 2，动态换线用） | 仅设计预留，Phase 0 不实现 |
+| `prediction.syncMaxSeconds` | 15 | 短耗时同步倾向阈值（可配置，不是硬编码） |
+| `prediction.asyncMinSeconds` | 45 | 长耗时后台倾向阈值（可配置） |
+| `prediction.minConfidenceForSync` | 建议 0.7（待校准） | 同步所需最低置信度 |
+| `waitBudgetMs` | 30000（可配置） | 调用方等待预算默认值（顶层键）；工具上限需 ≥该值 + 余量 |
+| `timeoutMs`（任务） | 600000 | 任务执行超时默认值（顶层键，与等待预算分离） |
+| `prediction.ewmaAlphaNow` | 0.25（待校准） | 当前任务速度 EWMA |
+| `prediction.ewmaAlphaHistory` | 0.15（待校准） | 历史速度 EWMA |
+| `prediction.statsHalfLifeDays` | 7 | 分组样本时间衰减（Phase 2） |
+| `prediction.verifyBytesPerSecEstimate` | 实测/历史校准，初始保守值 | 校验耗时估算（仅需校验时计入）；不编造性能提升 |
+| `prediction.retryOverheadEstimate` | 按历史可重试错误率估算；无数据为 0/保守 | `T_retry_expected` |
+| `prediction.safetyMarginSeconds` | 可配置（如 2s），默认 0 | 预测等待预算安全余量（秒；换算毫秒向上取整）；旧 `safetyMarginMs` 不属于 schema |
+| `prediction.lowSpeedRatio` / `prediction.lowSpeedSeconds` | 0.5 / 15（Phase 2，动态换线用） | 仅设计预留，Phase 0 不实现 |
 
 - 时长单位在配置/文档/代码中统一：对外工具参数秒 vs 毫秒需明确字段名（`*Ms` 一律毫秒；`*Seconds` 秒）；内部计算统一 bytes/s 与秒。
 

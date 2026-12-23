@@ -51,7 +51,7 @@
 - patch 修改 taskId/sessionId/createdAt→拒绝 `INVALID_ARGUMENT`；
 - 非法状态迁移（queued→completed、completed→running、failed→queued 等）→`ILLEGAL_TRANSITION`；
 - expectedStates 不匹配→`STATE_CONFLICT`；
-- 终态后仅允许白名单观测字段（artifact/verification）更新；修改 state/params/lease→拒绝；
+- 终态后仅允许白名单字段 `artifact`/`verification`/`result` 更新（D4 统一）；修改 state/params/lease/progress/error→拒绝；
 - 并发 N 个同 expectedVersion update → 恰 1 成功其余 `STALE_VERSION`。
 
 ### C05 原子 claim（并发领取）
@@ -79,15 +79,15 @@
 - 不存在→`TASK_NOT_FOUND`；
 - 测试在 tmpDir 放“用户最终文件”哨兵（若传递路径配置）验证 delete 不触碰；Memory 无文件操作，外部哨兵不变。
 
-### C09 recover：过期租约接管、幂等、不双接管
-- 空库→空结果结构；
+### C09 recover：过期租约接管、幂等、不双接管（D2 明确）
+- 空库→空结果结构；`queued` 与已 `recovering` 任务 → 列入 `skipped`，状态不变（queued 由调度器重入队；recovering 重复 recover 幂等）；
 - 有效未过期 lease（`leaseUntil > now`）→列入 `skipped`，状态不变、owner 不变；
-- 过期 lease / 无 lease 的非终态任务→迁移 `interrupted→recovering` 并返回 `recoverable`；原 owner 不能再通过 `update` 写（`LEASE_EXPIRED`/`LEASE_OWNED_BY_OTHER`）；
-- **占用语义验证**：recover 过程中产生的 `interrupted`/`recovering` 任务仍占用 `idempotencyKey` 与 `destinationClaim`（同 key/claim 的 create 仍返回 `DUPLICATE_ACTIVE_KEY`/`DESTINATION_CLAIM_CONFLICT`）；recover 成功转为 queued/running 同一 taskId 继续占用；仅当恢复失败迁移到终态 `failed`（或 canceled）后才释放占用，之后同 key/claim 允许 create 新任务；
-- 并发/重复 `recover` → 同一任务只被接管/迁移一次（第二次不再重复迁移，幂等）；
+- 过期 lease 的执行态任务（inspecting/probing/running/verifying），以及**缺失 lease 的执行态任务**、无有效 lease 的 interrupted 任务 → 在受控原子恢复操作中迁移到 `recovering`，同时返回在 `interrupted` 与 `recoverable` 数组（语义等价于 interrupted→recovering；普通 update 仍遵守迁移表）；原 owner 不能再通过 `update` 写（`LEASE_EXPIRED`/`LEASE_OWNED_BY_OTHER`）；
+- **占用语义验证**：recover 过程中产生的 `interrupted`/`recovering` 任务仍占用 `idempotencyKey` 与 `destinationClaim`（同 key/claim 的 create 仍返回 `DUPLICATE_ACTIVE_KEY`/`DESTINATION_CLAIM_CONFLICT`）；recover 成功转为 queued/running 同一 taskId 继续占用；仅当恢复失败迁移到终态 `failed`（或 `canceled`）后才释放占用，之后同 key/claim 允许 create 新任务（两种终态均须测试）；
+- 并发/重复 `recover` → 同一任务只被接管/迁移一次（第二次不再重复迁移，已 recovering 列入 skipped，幂等）；
 - 终态任务不动；
 - 损坏记录（Memory 夹具可通过测试辅助注入非法内部记录模拟）→进入 `corrupt`，不静默丢弃、不伪造 completed；
-- 返回 `interrupted/recoverable/skipped/corrupt` 四数组结构完整。
+- 返回 `interrupted/recoverable/skipped/corrupt` 四数组结构完整；C09 必须覆盖 queued/recovering 跳过、缺失 lease 执行态、failed 与 canceled 释放。
 
 ### C10 cleanup：保留期、活跃保护、不删用户文件
 - 超过 retention 的终态记录被清理；未过期终态保留；
@@ -95,26 +95,26 @@
 - 任务暂存目录（Memory 夹具可用注入路径/测试辅助记录）按规则清理；**用户最终文件哨兵绝不删除**；
 - `dryRun:true` 结果列表相同但存储无任何变化；
 - 重复 cleanup 幂等；部分失败记录 `errors` 不静默成功（Memory 可用注入失败钩子测试）；
-- completed TTL/复用关闭配置不影响 cleanup 的用户文件边界。
+- completed TTL/复用关闭配置不影响 cleanup 的用户文件边界（TTL/reuse 仅属复用层配置，不是 cleanup 参数；cleanup 只按 retention 清理终态记录/暂存，永不删用户最终文件）。
 
 ### C11 状态机遍历与终态不可逆
 - 逐一验证 03 文档允许迁移成功；不允许迁移全部拒绝（`ILLEGAL_TRANSITION`）；
-- 终态（completed/failed/canceled）任何迁移/`update` 改 state/params/lease 被拒；仅 artifact/verification 观测白名单可更新；
+- 终态（completed/failed/canceled）任何迁移/`update` 改 state/params/lease 被拒；仅 `artifact`/`verification`/`result` 观测/结果白名单可更新（D4 统一）；
 - 并发迁移竞争（如 running→verifying vs running→failed）→仅一个成功（CAS）。
 
-### C12 并发组合与唯一性压力（内存语义）
+### C12 并发组合与唯一性压力（内存语义，必须真实并发调用）
 - 并发 create 同 key + claim 混合：恰一成功，错误码正确；
-- 并发 claim + heartbeat + recover 组合：不出现两个有效 owner；过期后原 owner 写失败；新 recover 后仅一个接管者；
-- 并发 cleanup/delete/list 不产生异常/不出现半记录；列表读取到的记录始终是完整版本（旧或新）；
+- 并发 claim + heartbeat + recover 组合：必须实际并发执行 heartbeat 与 recover，不出现两个有效 owner；要么 heartbeat 续租成功且 recover 跳过，要么 recover 接管且原 owner 更新失败；过期后原 owner 写失败；新 recover 后仅一个接管者；
+- 并发 cleanup（实际删除，非仅 dryRun）/delete/list/get 不产生异常/不出现半记录；被清理或删除的旧任务只由 cleanup/delete 其中之一移除，delete 另一路看到 TASK_NOT_FOUND；列表读取到的记录始终是完整版本（旧或新）；活跃任务不受影响；
 - (重复强调) 本类只验证 Memory 的原子语义；真实多进程/崩溃在 Phase 1。
 
 ### C13 错误码/参数校验/不可变性
 - 每个方法的非法入参（空/错类型、缺 expectedVersion、非法 limit/状态、不存在 taskId 等）返回 03 文档规定 error code；
 - 方法不 mutate 调用方传入的 record/patch/query（deep freeze 测试）；返回值深拷贝；
-- 未知/多余错误的情况不抛出未定义异常（统一带 code Error）。
+- 未知/多余错误的情况不抛出未定义异常；所有契约错误必须以 `Error` 实例 reject，带已注册的 `code`（测试必须断言 `err instanceof Error`）。
 
 ### C14 契约套件可复用性（实现无关）
-- `runTaskStoreContract` 不依赖具体存储技术/路径布局/内部字段；接受任意 `storeFactory` 与注入时钟；
+- `runTaskStoreContract({ storeFactory, tmpDir?, hooks? })` 不依赖具体存储技术/路径布局/内部字段；接受任意 `storeFactory({ now })` 与注入时钟；Memory 夹具提供测试辅助（`__injectCorrupt`/`__setTempDir`/`__failCleanup`），Phase 1 生产实现通过 `hooks` 注入等价故障；无法提供故障注入时对应测试必须明确失败，不得 skip；
 - 测试全部断言来自契约文档（非 Readme）；不得 contain 特定实现的跳过分支（除非平台特定由 Phase 1 专项测试负责，不进入本契约核心）；
 - 测试脚本退出码：全通过 0，任何断言失败非 0；禁止 `skip` 计数为通过；测试输出打印通过/失败数与失败详情。
 

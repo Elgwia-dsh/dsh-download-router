@@ -104,8 +104,8 @@
   3. `patch.state` 若存在：必须是状态机合法迁移（`queued→inspecting→probing→running→verifying→completed`；非终态→`failed/canceled/interrupted`；`interrupted→recovering→running/queued/failed/canceled`；终态不可迁出）；非法→`ILLEGAL_TRANSITION`。patch 不得修改 `taskId/sessionId/createdAt`（尝试→`INVALID_ARGUMENT`）。
   4. 提供 `sessionId` 时记录必须属于该会话，否则按不存在返回 `TASK_NOT_FOUND`（不泄露存在性）。
   5. **原子领取**：Worker 以 `patch={ state:'inspecting', lease:{workerId,pid,host,leaseUntil,heartbeatAt} }`、`opts={expectedVersion, expectedStates:['queued'], leaseTimeoutMs}` 调用；store 必须在同一原子操作内验证版本/状态并写入 `state` + `lease` + 递增 `version`；并发多个 Worker 只能一个成功，其余得 `STALE_VERSION` 或 `STATE_CONFLICT`。
-  6. **租约（lease）**：`lease` 结构见 `Lease`；若 `opts.leaseOwner` 提供：只有当记录当前 `lease.workerId===leaseOwner` 时允许续租/运行中更新（心跳通过 update 更新 `lease.heartbeatAt/leaseUntil`）；否则 `LEASE_OWNED_BY_OTHER`；租约已过期时普通 owner 更新被拒（`LEASE_EXPIRED`），接管只能通过 `recover`/受控路径。
-  7. 任何成功 `update` 自动 `version+1`、`updatedAt` 更新；返回更新后的记录副本；终态记录不可通过 update 修改状态（仅允许 `artifact`/`verification` 当前观测与诊断字段的白名单更新？**冻结：终态更新仅允许 `artifact`、`verification`、`result` 元数据观测通过专用语义/同接口白名单字段更新，不允许改变 state/params/lease 等**；实现需按白名单校验，不在白名单→`ILLEGAL_TRANSITION`/`INVALID_ARGUMENT`）。
+  6. **租约（lease）**：`lease` 结构见 `Lease`；若 `opts.leaseOwner` 提供：只有当记录当前 `lease.workerId===leaseOwner` 时允许续租/运行中更新（心跳通过 update 更新 `lease.heartbeatAt/leaseUntil`）；否则 `LEASE_OWNED_BY_OTHER`；租约已过期时普通 owner 更新被拒（`LEASE_EXPIRED`），接管只能通过 `recover`/受控路径。**对持有有效/过期 lease 的任务执行续租或运行中更新时，调用方（Worker/TaskService）必须传 `opts.leaseOwner`；未传的更新仅允许受控管理路径，不得被 Worker 用来绕过 owner 校验（Phase 1 由 TaskService 强制）。**
+  7. 任何成功 `update` 自动 `version+1`、`updatedAt` 更新；返回更新后的记录副本；终态记录不可通过 update 修改状态。**D4 冻结：终态更新白名单固定为 `artifact`、`verification`、`result` 三个观测/结果元数据字段**；不允许改变 state/params/lease/progress/error 等；不在白名单→`ILLEGAL_TRANSITION`/`INVALID_ARGUMENT`。
   8. 版本检查/状态检查/写入必须原子（不可读-改-写分离产生丢失更新）。
 - 错误：`STALE_VERSION`、`STATE_CONFLICT`、`ILLEGAL_TRANSITION`、`LEASE_OWNED_BY_OTHER`、`LEASE_EXPIRED`、`TASK_NOT_FOUND`、`INVALID_ARGUMENT`、`STORE_IO_ERROR`。
 - 返回：更新后的 `TaskRecord` 深拷贝。
@@ -128,12 +128,12 @@
 ### 3.6 `recover(opts) → Promise<{ interrupted:string[], recoverable:string[], skipped:string[], corrupt:string[] }>`
 
 - `opts: { now: number, leaseTimeoutMs?: number, workerId?: string }`（`now` epoch ms；`leaseTimeoutMs` 本轮用于判定/计算；实现可结合记录 lease 过期时间）。
-- 语义（规范）：
-  1. 扫描所有非终态任务；存在有效未过期 lease 且未超时 → `skipped`（不抢占）；
-  2. lease 过期/缺失 owner → 原子迁移 `interrupted` → `recovering`（或返回 `recoverable` 由调用方 claim；实现须遵守合法迁移表）→ 返回列表；**每个任务只迁移/接管一次**（CAS + 并发 recover 仅一个成功）；重复 `recover` 幂等（已 recovering 有 owner 的任务不再被重复迁移）；
-  3. 终态任务不动；损坏/无法解析记录进入 `corrupt` 并隔离（例如重命名 `.corrupt` 副本），不得静默丢弃/伪造 completed；
+- 语义（规范，**D2 明确**）：
+  1. **跳过规则**：`queued`（从未持有 Worker/部分工作，由调度器重新入队）与所有 `recovering`（已在恢复中，重复 recover 必须幂等，不重复迁移/接管）直接列入 `skipped`，状态不变；仍持有有效未过期 lease（`lease.leaseUntil > now`）的非终态任务也列入 `skipped`，不抢占；
+  2. **执行态过期/缺失 lease 接管**：`inspecting/probing/running/verifying` 中 lease 过期或缺失 owner 的任务，以及 `interrupted` 且无有效 lease 的任务，在**单个原子受控恢复操作**内迁移到 `recovering`。该迁移语义上等价于合法的 `interrupted → recovering`（执行态先被判定中断再恢复接管），是迁移表中唯一允许执行态直接进入 `recovering` 的受控例外；普通 `update` 仍不得跳过 `interrupted`。本次成功迁移的任务 ID 同时返回在 `interrupted`（检测到/被接管的原执行态或 interrupted 任务）与 `recoverable`（已进入 recovering、可被接管的同一任务）数组中；**每个任务只迁移/接管一次**（CAS + 并发 recover 仅一个成功）；
+  3. 终态任务不动；损坏/无法解析记录进入 `corrupt` 并隔离（例如重命名 `.corrupt` 副本），不得静默丢弃/伪造 completed；`corrupt` 列表独立于 skipped/recoverable；
   4. `leaseTimeoutMs` 用于判定过期（记录 leaseUntil 缺失时按 `now - updatedAt > leaseTimeoutMs` 等实现规则需在实现文档明确并测试；契约测试冻结：有效 lease 以 `lease.leaseUntil > now` 为未过期；过期未完成→可恢复）；
-  5. 返回结构字段齐全（无内容为空数组）。
+  5. 返回结构字段齐全（无内容为空数组）：`{ interrupted:string[], recoverable:string[], skipped:string[], corrupt:string[] }`。
   6. **占用语义**：`recover` 不释放 `interrupted`/`recovering` 的 `idempotencyKey` 与 `destinationClaim`；仅当任务迁移到终态 `failed`/`canceled` 时才原子释放占用；恢复成功迁移到 `queued`/`running` 同一 `taskId` 继续占用；恢复器不得把 interrupted 任务当作可新建状态；新请求在 interrupted/recovering 期间不得绕过旧任务创建第二个任务。
 - 错误：`INVALID_ARGUMENT`、`STORE_IO_ERROR`、`STORE_BUSY`、`TASK_RECOVERY_PENDING`（供上层映射，store 本身不创建任务）。
 
@@ -158,13 +158,14 @@
 | verifying | completed, failed, canceled, interrupted |
 | interrupted | recovering, failed, canceled |
 | recovering | running, queued, failed, canceled |
-| completed / failed / canceled | 无（终态不可迁移；`artifact`/`verification` 当前观测可白名单更新） |
+| completed / failed / canceled | 无（终态不可迁移；仅 `artifact`/`verification`/`result` 白名单字段可更新，见 D4） |
 
 - 非法迁移 → `ILLEGAL_TRANSITION`；`expectedStates` 不符 → `STATE_CONFLICT`；版本不符 → `STALE_VERSION`。
+- **受控恢复例外（D2）**：`recover` 可对 `inspecting/probing/running/verifying`（lease 过期/缺失）或 `interrupted`（无有效 lease）任务执行“中断检测 + 接管”的原子迁移，最终状态为 `recovering`（语义等价于执行态 → interrupted → recovering）；`queued` 与 `recovering` 跳过；普通 `update` 仍须遵守上表。
 
 ## 5. TaskStore 错误集合（接口冻结）
 
-`INVALID_ARGUMENT`、`DUPLICATE_TASK_ID`、`DUPLICATE_ACTIVE_KEY`、`DESTINATION_CLAIM_CONFLICT`、`STALE_VERSION`、`STATE_CONFLICT`、`ILLEGAL_TRANSITION`、`LEASE_OWNED_BY_OTHER`、`LEASE_EXPIRED`、`TASK_NOT_FOUND`、`TASK_NOT_TERMINAL`、`TASK_ALREADY_ACTIVE`、`TASK_RECOVERY_PENDING`、`STORE_BUSY`、`STORE_CORRUPT`、`STORE_IO_ERROR`（语义见 API-CONTRACT `9 与 errors.js）。
+`INVALID_ARGUMENT`、`DUPLICATE_TASK_ID`、`DUPLICATE_ACTIVE_KEY`、`DESTINATION_CLAIM_CONFLICT`、`STALE_VERSION`、`STATE_CONFLICT`、`ILLEGAL_TRANSITION`、`LEASE_OWNED_BY_OTHER`、`LEASE_EXPIRED`、`TASK_NOT_FOUND`、`TASK_NOT_TERMINAL`、`TASK_ALREADY_ACTIVE`、`TASK_RECOVERY_PENDING`、`STORE_BUSY`、`STORE_CORRUPT`、`STORE_IO_ERROR`（语义见 API-CONTRACT 第 9 节与 errors.js）。
 
 ## 6. Phase 0 / Phase 1 验证边界（规范）
 

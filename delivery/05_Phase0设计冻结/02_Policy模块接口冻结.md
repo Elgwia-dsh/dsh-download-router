@@ -26,6 +26,8 @@ export const ERROR_CODES = Object.freeze({
   TASK_PARAMETER_CONFLICT: { category: 'task', retryable: false },
   TASK_ALREADY_ACTIVE: { category: 'task', retryable: false },
   TASK_RECOVERY_PENDING: { category: 'task', retryable: true },
+  TASK_NOT_FOUND: { category: 'task', retryable: false },
+  TASK_NOT_TERMINAL: { category: 'task', retryable: false },
   ARTIFACT_MISSING: { category: 'artifact', retryable: false },
   ARTIFACT_NOT_REGULAR: { category: 'artifact', retryable: false },
   ARTIFACT_IDENTITY_UNAVAILABLE: { category: 'artifact', retryable: false },
@@ -169,7 +171,7 @@ export const CHECKSUM_ALGOS = Object.freeze({
 
 - 输入：校验状态与元数据。
 - 输出：`{ verified:boolean, verification:{ status, algo, expected, actual, expectedSource, trustLevel, weakAlgo, verifiedAt } }`。
-- 规则：仅 `status==='verified'` 且 `expectedSource==='request'` 或 `trustLevel==='upstream_official'`（与预期来源一致）且 `expected!==null` 且 `actual!==null` 且已 match 才 `verified=true`；`computed/not_requested/size_only/unverified/mismatch` 一律 `verified=false`；保留 algo/expected/actual 可观测字段（脱敏按其它层；哈希本身可展示）；weakAlgo 显式标注；不引入 `valid`。
+- 规则：仅 `status==='verified'` 且 `expectedSource==='request'` 或 `trustLevel==='upstream_official'`（与预期来源一致）且 `expected!==null` 且 `actual!==null` 且已 match 才 `verified=true`；`computed/not_requested/size_only/unverified/mismatch` 一律 `verified=false`；保留 algo/expected/actual 可观测字段（脱敏按其它层；哈希本身可展示）；weakAlgo 显式标注；不引入 `valid`。**若输入 `status==='verified'` 但 `expected` 与 `actual` 不一致，必须输出 `status:'mismatch'`、`verified:false`（不能只信任传入 status）。**
 
 ## 4. `idempotency.js`（规范化、参数兼容、复用决策、身份比较）
 
@@ -211,7 +213,9 @@ export const CHECKSUM_ALGOS = Object.freeze({
   - existing queued/inspecting/probing/running/verifying（执行态 active）：参数兼容→reuse_active；不兼容→param_conflict（不新建、不修改参数）；force true→reject（errorCode `TASK_ALREADY_ACTIVE`，reason `task_already_active`）；reverify true→reject（无 completed 可验，`TASK_ALREADY_ACTIVE`/`TASK_NOT_TERMINAL`）；
   - existing recovering：参数兼容→`await_recovery`（taskId=既有 id，reason `task_recovering`）；不兼容→param_conflict；force true→reject（errorCode `TASK_ALREADY_ACTIVE`）；reverify true→reject（无 completed 可验）；**绝不 create_new**；
   - existing interrupted（非 active 执行态但非终态）：参数兼容→`await_recovery`（taskId=既有 id，reason `task_interrupted`；不得绕过旧任务创建第二个任务）；不兼容→param_conflict；force true→reject（errorCode `TASK_RECOVERY_PENDING`，reason `task_recovery_pending`）；reverify true→reject（无 completed 可验）；**绝不 create_new**；
-  - existing completed：force true→create_new（force 跳过 completed 复用；上游冲突策略另行处理）；refreshBaseline true→create_new；参数不兼容→create_new；TTL 过期/复用关闭→create_new（reason reuse_expired/disabled）；否则 reuse_completed（具体文件身份/校验在 evaluateCompletedReuse；本函数只做状态/参数/TTL 决策；reverify 由上层在复用候选上处理）；
+  - existing completed（**D1：reverify 不得因 TTL 变成 create_new/下载**）：
+    - 若 `reverify:true`：`force:true` 或 `refreshBaseline:true` 与 reverify 冲突 → action `reject`（reason `conflicting_force_reverify` / `refresh_baseline_not_applicable_for_reverify`，errorCode `CONFLICTING_PARAMS`）；参数不兼容 → action `param_conflict`（reason `parameter_mismatch`，errorCode `TASK_PARAMETER_CONFLICT`）；否则即使 TTL 过期、`reuseCompleted:false`、`completedAt` 缺失也返回 action `reuse_completed`（reason `reverify_candidate`），由上层按 TASK-LIFECYCLE §4.2 对现有文件流式重校验；**绝不 create_new**；
+    - reverify 为 false：force true→create_new；refreshBaseline true→create_new；参数不兼容→create_new；TTL 过期/复用关闭→create_new（reason reuse_expired/disabled）；否则 reuse_completed（具体文件身份/校验在 evaluateCompletedReuse；本函数只做状态/参数/TTL 决策）；
   - existing failed/canceled（终态）或无 existing→create_new（终态释放 idempotencyKey/destinationClaim 占用）；
   - 复用 TTL：`config.idempotency?.completedTtlDays ?? 30`；`<=0` 或 config.idempotency?.reuseCompleted===false 视为关闭；`now` 毫秒数；completedAt 缺失→不复用。
 - 身份快照与比较辅助（供 reverify/复用调用；纯函数只接收 Phase 1 上层观测快照，不读 fs）：
@@ -220,8 +224,9 @@ export const CHECKSUM_ALGOS = Object.freeze({
   - `evaluateIdentityStability({ before, after })` → `{ ok:true, stable:boolean, reasons:string[] }`（用于 `reverify:true` 前后检查）：前后都必须 `presence==='regular_file'`、`reliable===true`、`fileIdAvailable===true`、`changeTimeAvailable===true`、`handleMatchesPath===true`，且 `size/mtimeMs/fileId/changeTimeMs` 全部相等才 `stable=true`；任一项不可靠/缺失（含 changeTime 不可用、fileId 不可用、句柄与路径不一致）→ `stable=false`，reasons 含 `change_time_unavailable/file_id_unavailable/path_handle_mismatch/identity_unavailable`；任一值不同 → `stable=false`，reasons 含 `changed_during_verification/size_mismatch/mtime_mismatch/file_id_mismatch/change_time_mismatch`。**无法可靠确认未变化必须 fail closed（stable=false → 不得 verified:true）**；禁止用其他属性替代 fileId/changeTime。
 - `evaluateCompletedReuse({ task, incoming, fileIdentity, verification, now, config })` → `{ ok:true, eligible:boolean, reason:string, identityCheck:'match'|'mismatch'|'unavailable'|'not_checked', verificationOk:boolean, ttlOk:boolean, requiresReverify:boolean, artifact?:{presence,identityCheck,checkedAt} }` | error：
   - 纯评估：`fileIdentity` 为 Phase 1 上层取得的当前观测（`{presence, size, mtimeMs, fileId, reliable, fileIdAvailable, changeTimeAvailable?, changeTimeMs?, handleMatchesPath?, source, checkedAt}`）；不读 fs；
-  - 检查：TTL、state completed、refreshBaseline/force（不满足→eligible false）、内容/校验参数兼容（verificationOk：请求 checksum/verify 要求被已存 verification 满足；具体规则同 TASK-LIFECYCLE 5.3/5.2；不可忽略新要求）；presence regular_file；identity 三项全匹配且 reliable→identityCheck=match；否则 mismatch/unavailable；not checked→not_checked；
-  - 仅当全部满足且未 reverify 才 eligible=true（reuse fast）；reverify=true 时返回 eligible=false, requiresReverify=true（由上层执行流式校验，不重新下载）；不修改历史 completed 记录；不把 `verified` 建立在身份上。
+  - 检查：state completed、内容/校验参数兼容、presence regular_file、identity 三项全匹配且 reliable→identityCheck=match 否则 mismatch/unavailable、not checked→not_checked；非 reverify 快速复用还需 TTL 未过期、force=false、refreshBaseline=false、verificationOk=true；**verificationOk：请求 checksum/verify 要求被已存 verification 满足（具体规则同 TASK-LIFECYCLE 5.3/5.2）；请求要求校验时原记录 `computed/not_requested/unverified/size_only` 不满足；不可忽略新要求**；
+  - **reverify=true 专门规则（D1）**：返回 eligible=false、requiresReverify=true；**TTL 是否过期、`reuseCompleted` 是否关闭、`completedAt` 是否缺失、已存 verification 状态、与历史 artifact.identity 的 mismatch 均不阻断 reverify**（reverify 对当前文件重新流式校验，历史身份差异写入 artifact.identityCheck 展示）；失败原因优先级：state 非 completed→`not_completed`；force 或 refreshBaseline 同时为 true→`conflicting_control_params`（上层应已按 CONFLICTING_PARAMS 拒绝）；参数不兼容→`parameters_incompatible`；fileIdentity 未提供→`identity_not_checked`；presence 非 regular_file→`artifact_missing/artifact_not_regular`；其余→`reverify_requested`；**绝不把 reverify 当作下载/新建依据**；
+  - 仅当非 reverify 且全部条件满足才 eligible=true（reuse fast）；不修改历史 completed 记录；不把 `verified` 建立在身份上。
 - 说明：`reverify` 的信任预期校验、哈希比对结果由 `checksum.js` 与 Phase 1 上层配合；本模块不计算哈希、不读文件。
 
 ## 5. `timeouts.js`（任务执行超时 vs 调用等待预算）
@@ -229,8 +234,9 @@ export const CHECKSUM_ALGOS = Object.freeze({
 - `resolveTaskTimeoutMs({ timeoutMs?, config? })` → `{ok:true, value:number}` | error：默认 `config.timeoutMs ?? 600000`；正整数、有限、≤实现允许上限（上限由配置 `limits.maxTaskTimeoutMs`，未配置则仅要求有限正整数）；非法→`INVALID_ARGUMENT`。
 - `resolveWaitBudgetMs({ waitBudgetMs?, config? })` → `{ok:true, value:number, capped?:boolean}` | error：默认 `config.waitBudgetMs ?? 30000`；非负整数（0 允许=不等待直接 accepted）；若超过 `config.limits.maxWaitBudgetMs`（或工具上限）→`WAIT_BUDGET_TOO_LARGE`（或按契约截断并 capped=true；**冻结：默认拒绝超限，只有配置显式 `clampWaitBudget=true` 才截断并 capped=true**）；与任务超时完全独立。
 - `planWaitPolicy({ executionMode, waitBudgetMs, taskTimeoutMs, estimatedSeconds?, confidence?, config? })` → `{ok:true, decision:'wait'|'background', reason:string, effectiveWaitBudgetMs:number}` | error：
-  - `background`→决策 background（立即 accepted）；`sync`→decision wait（由上层最多等 waitBudgetMs，到期返回 accepted 同一 task_id；不取消任务）；`auto`：若 `estimatedSeconds` 缺失/非有限或 `confidence` 不足最低阈值（`config.prediction?.minConfidenceForSync ?? 0.7`）→background（无法可靠预测倾向后台）；若 `estimatedSeconds<= (config.prediction?.syncMaxSeconds ?? 15)` 且 confidence 足够且 `waitBudgetMs >= estimatedSeconds*1000 + safetyMarginMs` → wait；若在中间区间（≤ asyncMinSeconds 默认 45）且 confidence 足够且预算足够→wait，否则 background；超过 asyncMinSeconds→background；阈值可配置；**Phase 0 不实现 EWMA/预测器，仅提供该纯决策接口与入参**；
-  - 非法 executionMode/负预算→`INVALID_ARGUMENT`；返回值不读取时钟/不取消任务。
+  - `background`→决策 background（立即 accepted）；`sync`→decision wait（由上层最多等 waitBudgetMs，到期返回 accepted 同一 task_id；不取消任务；**waitBudgetMs=0 时仍为 decision wait、effectiveWaitBudgetMs=0**，上层等待 0ms 后返回 accepted，不取消/不重启）；`auto`：若 `waitBudgetMs===0` → decision background（reason `zero_wait_budget`，立即 accepted，不再做估算/置信度判定）；否则若 `estimatedSeconds` 缺失/非有限或 `confidence` 不足最低阈值（`config.prediction?.minConfidenceForSync ?? 0.7`）→background（无法可靠预测倾向后台）；若 `estimatedSeconds <= (config.prediction?.syncMaxSeconds ?? 15)` 且 confidence 足够且 `waitBudgetMs >= estimatedSeconds*1000 + ceil((config.prediction?.safetyMarginSeconds ?? 0)*1000)` → wait；若在中间区间（≤ `config.prediction?.asyncMinSeconds ?? 45`）且 confidence 足够且预算足够→wait，否则 background；超过 asyncMinSeconds→background；**Phase 0 不实现 EWMA/预测器，仅提供该纯决策接口与入参**；
+  - **配置 schema（D3 统一）**：预测相关配置全部位于 `config.prediction.*`：`syncMaxSeconds`（默认15）、`asyncMinSeconds`（默认45）、`minConfidenceForSync`（默认0.7）、`safetyMarginSeconds`（默认0，非负有限秒数，换算时向上取整到毫秒）；`waitBudgetMs`/`timeoutMs`/`limits`/`clampWaitBudget` 保持在顶层；不读取旧 `safetyMarginMs` 或顶层阈值键；
+  - 非法 executionMode/负预算/非法配置→`INVALID_ARGUMENT`（或预算超限 `WAIT_BUDGET_TOO_LARGE`）；返回值不读取时钟/不取消任务。
 - `planWaitPolicy` 参数必须显式区分 `waitBudgetMs`（调用等待）与 `taskTimeoutMs`（任务执行）；不存在用任务超时冒充等待预算的默认值。
 
 ## 6. 错误定义总表（本模块产出的 error.code）
