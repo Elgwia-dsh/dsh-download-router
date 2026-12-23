@@ -188,7 +188,7 @@ Three rules:
 
 ## Requirements
 
-- DeepSeek Harness 0.3.0-rc.1 or newer (`engines.dsh: ^0.3.0-rc.1`)
+- DeepSeek Harness 0.4.0-alpha.1 or newer in the 0.4.x line (`engines.dsh: ^0.4.0-alpha.1`)
 - Node 18 or newer
 - the `download-router` package (installed as a dependency, or sitting next to this one)
 - at least one working route — the built-in node one is enough

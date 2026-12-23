@@ -1,5 +1,24 @@
 # Changelog
 
+## [1.2.1] — 2026-12-24
+
+适配 DSH 0.4.0-alpha.1；运行时代码无需改动，更新版本声明与发布资料。
+
+### Changed
+
+- **`engines.dsh` 提升到 `^0.4.0-alpha.1`**：旧声明 `^0.3.0-rc.1` 按 SemVer
+  不接 0.4.x 预发布，会被宿主标成 `incompatible-version`。包与市场索引统一到新范围。
+- 依赖保持 `multiroute-dl ^1.0.5`，Node 要求保持 `>=18`。
+
+### Verified
+
+- 按安装包 `docs/upgrade-guide/README.md` 核对 `v0.4.0-alpha.1` 全部 11 项升级指南：
+  本插件只使用 `tools.register`、`webServer.register`、`sandboxPolicy.resolve`
+  与客户端 `slots` / `locale`，未命中改名或移除；`inject` 也未使用关联服务的旧点号键名。
+- DSH 0.4.0-alpha.1 实测：插件行 active；四个工具均已注册；`download_status` 正常回报内核 1.0.5；
+  客户端 `conversation.session.header.actions`（order 110）与 `shell.overlay`（order 21）均为 active。
+- `npm test` 全通过：35 + 5 + 12。
+
 ## [1.2.0] — 2026-12-23
 
 ### Added
