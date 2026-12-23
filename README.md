@@ -31,6 +31,8 @@ This project authorizes [DSH Plugin](https://dsh-plugin.org/) to list this repos
 
 `download` also takes `special`: `ytdlp` for video pages, `git` for repositories.
 
+`download` refuses to overwrite an existing destination by default (the kernel returns `DESTINATION_EXISTS` without probing or writing). Move/remove the old target or choose another destination. The kernel CLI/library supports explicit `--overwrite`/`overwrite: true` for single files; the plugin tool does not expose that flag in this update.
+
 ## Download panel
 
 In the session header, right of the "ComfyUI 面板" button, there is a "下载面板" button.
