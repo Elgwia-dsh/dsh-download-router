@@ -13,7 +13,7 @@
 ### Verified
 
 - 内核 `npm test`：225 passed, 0 failed；插件 `npm test`：62 passed, 0 failed。
-- 这是阶段进度：任务专属暂存目录、发布后崩溃补齐、资源限制、只读零系统临时写、真实样本预测等仍未完成，详见交付报告 `11_Phase1实施/Phase1实施与测试报告.md`；不宣称 Phase 1 全量验收通过。
+- 这是阶段进度：任务专属暂存目录、发布后崩溃补齐、资源限制、只读零系统临时写、真实样本预测等仍未完成；不宣称 Phase 1 全量验收通过。
 
 ## [Unreleased] — 前置安全修复（2026-12-24）
 
@@ -22,7 +22,7 @@
 - **内核前置安全修复随本次交付入库**：内核仓库提交 `70e4b85`（基线 `8e10851`）完成 special 失败不回落、sha256 完整性判定、完整 CIDR/DNS/IP 绑定、续传资源身份校验、默认不覆盖 + 目标锁 + 安全发布、内层进程树终止；插件运行时代码 `dsh/index.js`、`client/client.js`、`market/index.json`、`package.json` 未改，依赖仍为 `multiroute-dl ^1.0.5`。
 - **默认不覆盖既有目标**：插件 `download` 复用内核默认 no-clobber；目标存在返回 `DESTINATION_EXISTS`，不会探测或写入。显式覆盖目前只在内核 CLI/库提供（`--overwrite` / `overwrite:true`），插件工具暂不暴露覆盖参数。
 - **公网路径收敛**：默认 `allowPrivateHosts:false` 下只使用能绑定已校验 IP 的路径（node 直连/代理、python 直连、curl 直连）；不可绑定栈/代理路径默认 fail-closed。需要本地/内网时显式设置 `security.allowPrivateHosts:true`。
-- **文档与计划**：新增前置安全修复实施与测试报告、后续更新计划，纳入 `delivery/09_…`、`delivery/10_…`；后续更新按计划从 Phase 1 的 1.2 FileTaskStore + 状态机开始。
+- **后续计划**：后续更新从 Phase 1 的 1.2 FileTaskStore + 状态机开始。
 
 ### Verified
 
